@@ -12,7 +12,7 @@ import java.util.List;
 
 public class AuditRepository {
 
-    // Insert a new audit event
+    // Insert a new audit event using a dedicated connection
     public void insert(
             Integer branchId,
             Integer actorUserId,
@@ -22,6 +22,26 @@ public class AuditRepository {
             String targetId,
             AuditOutcome outcome,
             String details) {
+
+        try (Connection conn = DatabaseConfig.getConnection()) {
+            insert(conn, branchId, actorUserId, actorUsername, action, targetType, targetId, outcome, details);
+        } catch (SQLException e) {
+            throw new DatabaseException(
+                    "Failed to record security audit event.", e);
+        }
+    }
+
+    // Insert a new audit event within an existing transaction
+    public void insert(
+            Connection conn,
+            Integer branchId,
+            Integer actorUserId,
+            String actorUsername,
+            String action,
+            String targetType,
+            String targetId,
+            AuditOutcome outcome,
+            String details) throws SQLException {
 
         String sql = """
                 INSERT INTO security_audit_logs (
@@ -37,8 +57,7 @@ public class AuditRepository {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """;
 
-        try (Connection conn = DatabaseConfig.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
 
             if (branchId == null) {
                 ps.setNull(1, Types.INTEGER);
@@ -64,11 +83,6 @@ public class AuditRepository {
                         "Audit record was not inserted."
                 );
             }
-
-        } catch (SQLException e) {
-
-            throw new DatabaseException(
-                    "Failed to record security audit event.", e);
         }
     }
 

@@ -72,13 +72,21 @@ public final class DatabaseConfig {
     }
 
     public static synchronized void switchDatabase(String jdbcUrl) {
+        switchDatabase(
+                jdbcUrl,
+                appProperties.getProperty("db.username"),
+                appProperties.getProperty("db.password")
+        );
+    }
+
+    public static synchronized void switchDatabase(String jdbcUrl, String username, String password) {
         if (dataSource != null && !dataSource.isClosed()) {
             dataSource.close();
         }
         HikariConfig config = new HikariConfig();
         config.setJdbcUrl(jdbcUrl);
-        config.setUsername(appProperties.getProperty("db.username"));
-        config.setPassword(appProperties.getProperty("db.password"));
+        config.setUsername(username);
+        config.setPassword(password);
         config.setMaximumPoolSize(Integer.parseInt(appProperties.getProperty("db.pool.maxSize", "10")));
         config.setMinimumIdle(2);
         config.setConnectionTimeout(5000);

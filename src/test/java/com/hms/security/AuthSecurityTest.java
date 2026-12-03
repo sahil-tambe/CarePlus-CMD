@@ -66,15 +66,10 @@ class AuthSecurityTest {
         }
 
         @Override
-        public Optional<OffsetDateTime> recordLastLoginAndReturnUpdatedAt(
+        public boolean recordLastLogin(
                 int branchId, int userId, String expectedPasswordHash) {
-            if (storedUser == null || !storedUser.isActive()
-                    || !storedUser.getPasswordHash().equals(expectedPasswordHash)) {
-                return Optional.empty();
-            }
-            OffsetDateTime ts = OffsetDateTime.now(ZoneOffset.UTC);
-            storedUser.setUpdatedAt(ts);
-            return Optional.of(ts);
+            return storedUser != null && storedUser.isActive()
+                    && storedUser.getPasswordHash().equals(expectedPasswordHash);
         }
 
         @Override
@@ -85,7 +80,7 @@ class AuthSecurityTest {
             }
             storedUser.setPasswordHash(newPasswordHash);
             storedUser.setMustChangePassword(false);
-            storedUser.setUpdatedAt(storedUser.getUpdatedAt().plusSeconds(1));
+            storedUser.setSessionVersion(storedUser.getSessionVersion() + 1);
             return true;
         }
 
@@ -99,7 +94,7 @@ class AuthSecurityTest {
             u.setRole(src.getRole());
             u.setActive(src.isActive());
             u.setMustChangePassword(src.isMustChangePassword());
-            u.setUpdatedAt(src.getUpdatedAt());
+            u.setSessionVersion(src.getSessionVersion());
             return u;
         }
     }
@@ -146,7 +141,7 @@ class AuthSecurityTest {
         u.setRole(Role.RECEPTION);
         u.setActive(true);
         u.setMustChangePassword(false);
-        u.setUpdatedAt(OffsetDateTime.parse("2026-12-03T09:00:00Z"));
+        u.setSessionVersion(1);
         return u;
     }
 
@@ -239,14 +234,29 @@ class AuthSecurityTest {
 
         // Admin deactivates then reactivates the account before the user's next action
         userRepo.storedUser.setActive(false);
-        userRepo.storedUser.setUpdatedAt(userRepo.storedUser.getUpdatedAt().plusSeconds(10));
+        userRepo.storedUser.setSessionVersion(userRepo.storedUser.getSessionVersion() + 1);
         userRepo.storedUser.setActive(true);
-        userRepo.storedUser.setUpdatedAt(userRepo.storedUser.getUpdatedAt().plusSeconds(20));
+        userRepo.storedUser.setSessionVersion(userRepo.storedUser.getSessionVersion() + 1);
 
         ValidationException ex = assertThrows(ValidationException.class, authService::getCurrentUser);
         assertTrue(ex.getMessage().contains("account access has changed"));
         assertTrue(auditRepo.events.stream().anyMatch(e ->
                 AuditAction.SESSION_REVOKED.name().equals(e.action())));
+    }
+
+    @Test
+    void normalConcurrentLoginDoesNotInvalidateExistingSession() {
+        StubUserRepository userRepo = new StubUserRepository();
+        userRepo.storedUser = activeReceptionUser();
+        RecordingAuditRepository auditRepo = new RecordingAuditRepository();
+        AuthService sessionOne = new AuthService(userRepo, new LoginAttemptService(), new AuditService(auditRepo));
+        AuthService sessionTwo = new AuthService(userRepo, new LoginAttemptService(), new AuditService(auditRepo));
+
+        sessionOne.login("reception", "Reception!2026");
+        sessionTwo.login("reception", "Reception!2026");
+
+        assertEquals("reception", sessionOne.getCurrentUser().getUsername());
+        assertEquals("reception", sessionTwo.getCurrentUser().getUsername());
     }
 
     @Test

@@ -36,7 +36,10 @@ public final class RolePermissionPolicy {
                         COLLECT_OUTSTANDING_PAYMENT,
                         VIEW_INVOICE,
                         VIEW_PHARMACY_CATALOG,
-                        NON_PHARMACY_BILLING
+                        NON_PHARMACY_BILLING,
+                        VIEW_PATIENT_PROFILE,
+                        VIEW_PATIENT_HISTORY,
+                        UPDATE_PATIENT
                 )
         );
 
@@ -47,7 +50,9 @@ public final class RolePermissionPolicy {
                         SEARCH_PATIENT,
                         VIEW_APPOINTMENT_QUEUE,
                         UPDATE_APPOINTMENT_STATUS,
-                        IPD_ADMISSION
+                        IPD_ADMISSION,
+                        VIEW_PATIENT_PROFILE,
+                        VIEW_PATIENT_HISTORY
                 )
         );
 
@@ -72,7 +77,9 @@ public final class RolePermissionPolicy {
                         COLLECT_OUTSTANDING_PAYMENT,
                         VIEW_INVOICE,
                         VIEW_PHARMACY_CATALOG,
-                        NON_PHARMACY_BILLING
+                        NON_PHARMACY_BILLING,
+                        VIEW_PATIENT_PROFILE,
+                        VIEW_PATIENT_HISTORY
                 )
         );
     }

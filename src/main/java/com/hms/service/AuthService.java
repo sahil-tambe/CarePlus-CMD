@@ -134,20 +134,19 @@ public class AuthService {
             );
         }
 
-        var updatedAt = userRepository.recordLastLoginAndReturnUpdatedAt(
+        boolean loginRecorded = userRepository.recordLastLogin(
                 user.getBranchId(),
                 user.getUserId(),
                 user.getPasswordHash()
         );
 
-        if (updatedAt.isEmpty()) {
+        if (!loginRecorded) {
 
             throw new ValidationException(
                     "Account information has changed. "
                     + "Please log in again."
             );
         }
-        user.setUpdatedAt(updatedAt.get());
 
         // Reset failed attempts after successful authentication
         loginAttemptService.recordSuccess(cleanUsername);
@@ -206,10 +205,8 @@ public class AuthService {
                 || !java.util.Objects.equals(
                         freshUser.getPasswordHash(),
                         currentUser.getPasswordHash())
-                || (currentUser.getUpdatedAt() != null
-                        && !java.util.Objects.equals(
-                                freshUser.getUpdatedAt(),
-                                currentUser.getUpdatedAt()))) {
+                || freshUser.getSessionVersion()
+                        != currentUser.getSessionVersion()) {
 
             auditUser(
                     currentUser,

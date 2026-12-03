@@ -42,14 +42,15 @@ public class ConsoleMenu {
     private final IpdRepository ipdRepository = new IpdRepository();
 
     private final AuthService authService = new AuthService(userRepository);
-    private final PatientService patientService = new PatientService(patientRepository);
+    private final AuditService auditService =
+            new AuditService(new AuditRepository());
+    private final PatientService patientService =
+            new PatientService(patientRepository, authService, auditService);
     private final AppointmentService appointmentService = new AppointmentService(appointmentRepository,
             doctorRepository);
     private final BillingService billingService = new BillingService();
     private final IpdService ipdService = new IpdService(ipdRepository, billingService);
     private final AutomationScheduler scheduler = new AutomationScheduler();
-    private final AuditService auditService =
-            new AuditService(new AuditRepository());
 
     private static class CancelOperationException extends RuntimeException {
     }
@@ -229,6 +230,8 @@ public class ConsoleMenu {
 
                 case "17" -> handleViewAuditLogs();
 
+                case "18" -> handlePatientManagement(user);
+
                 default -> printWarning(
                         "Invalid menu option."
                 );
@@ -275,7 +278,7 @@ public class ConsoleMenu {
     // 1. PATIENT REGISTRATION
     // =========================================================================
     private void handleRegisterPatient(User user) {
-        authService.requireRole(Role.ADMIN, Role.RECEPTION);
+        authService.requirePermission(Permission.REGISTER_PATIENT);
         ClinicTierConfig.validatePatientRegistrationAllowed(patientRepository.countTotalPatients());
 
         System.out.println("\n" + "-".repeat(50));
@@ -284,8 +287,31 @@ public class ConsoleMenu {
 
         String fullName = promptNonEmptyString("Patient Full Name: ");
         String phone = promptIndianPhone("10-Digit Mobile Number: ");
-        int age = promptInt("Age (0-145): ", 0, 125);
+
+        System.out.print("Date of Birth (YYYY-MM-DD, optional - press Enter to enter age): ");
+        String dobInput = scanner.nextLine().trim();
+        if ("cancel".equalsIgnoreCase(dobInput)) {
+            throw new CancelOperationException();
+        }
+        java.time.LocalDate dob = null;
+        int age = 0;
+        if (!dobInput.isEmpty()) {
+            try {
+                dob = java.time.LocalDate.parse(dobInput);
+            } catch (java.time.format.DateTimeParseException e) {
+                throw new ValidationException("Invalid Date of Birth format. Use YYYY-MM-DD.");
+            }
+        } else {
+            age = promptInt("Age (0-125): ", 0, 125);
+        }
+
         Gender gender = promptGender();
+
+        System.out.print("Alternate Mobile (10 digits, optional): ");
+        String altPhone = scanner.nextLine().trim();
+
+        System.out.print("Email Address (optional): ");
+        String email = scanner.nextLine().trim();
 
         System.out.print("ABHA ID (14 digits, optional - press Enter to skip): ");
         String abha = scanner.nextLine().trim();
@@ -300,19 +326,62 @@ public class ConsoleMenu {
         String ref = scanner.nextLine().trim();
         if (ref.isEmpty()) ref = "Walk-in";
 
-        System.out.print("Address / City (optional): ");
+        System.out.print("Residential Address (optional): ");
         String address = scanner.nextLine().trim();
+
+        System.out.print("City (optional): ");
+        String city = scanner.nextLine().trim();
+
+        System.out.print("State (optional): ");
+        String state = scanner.nextLine().trim();
+
+        System.out.print("PIN Code (6 digits, optional): ");
+        String pinCode = scanner.nextLine().trim();
+
+        System.out.print("Emergency Contact Name (optional): ");
+        String ecName = scanner.nextLine().trim();
+
+        System.out.print("Emergency Contact Mobile (10 digits, optional): ");
+        String ecPhone = scanner.nextLine().trim();
+
+        System.out.print("Emergency Contact Relationship (optional): ");
+        String ecRelation = scanner.nextLine().trim();
 
         Patient p = new Patient();
         p.setFullName(fullName);
         p.setPhone(phone);
+        p.setDateOfBirth(dob);
         p.setAge(age);
         p.setGender(gender);
+        p.setAltPhone(altPhone.isEmpty() ? null : altPhone);
+        p.setEmail(email.isEmpty() ? null : email);
         p.setAbhaId(abha.isEmpty() ? null : abha);
         p.setBloodGroup(blood.isEmpty() ? null : blood);
         p.setAllergies(allergies.isEmpty() ? null : allergies);
         p.setReferralSource(ref);
         p.setAddress(address.isEmpty() ? null : address);
+        p.setCity(city.isEmpty() ? null : city);
+        p.setState(state.isEmpty() ? null : state);
+        p.setPinCode(pinCode.isEmpty() ? null : pinCode);
+        p.setEmergencyContactName(ecName.isEmpty() ? null : ecName);
+        p.setEmergencyContactPhone(ecPhone.isEmpty() ? null : ecPhone);
+        p.setEmergencyContactRelation(ecRelation.isEmpty() ? null : ecRelation);
+
+        List<Patient> potentialMatches = patientService.findPotentialDuplicates(p);
+        if (!potentialMatches.isEmpty()) {
+            printWarning("Potential matching patient record(s) found (shared mobile, name/DOB, or ABHA):");
+            for (Patient match : potentialMatches) {
+                System.out.printf("  ID=%d | UHID=%s | Name=%s | Age=%d | Phone=%s | Active=%s%n",
+                        match.getPatientId(), match.getUhid(), match.getFullName(),
+                        match.getAge(), match.getPhone(), match.isActive() ? "YES" : "NO");
+            }
+            System.out.print("Continue with registration? (yes/no): ");
+            String confirm = scanner.nextLine().trim();
+            if (!"yes".equalsIgnoreCase(confirm) && !"y".equalsIgnoreCase(confirm)) {
+                printInfo("Registration cancelled.");
+                return;
+            }
+        }
 
         try {
             Patient saved = patientService.registerPatient(p, false);
@@ -323,7 +392,7 @@ public class ConsoleMenu {
         } catch (ValidationException dupEx) {
             if (dupEx.getMessage().contains("already exists")) {
                 printWarning(dupEx.getMessage());
-                System.out.print("Do you want to proceed with duplicate registration? (yes/no): ");
+                System.out.print("Do you want to proceed with duplicate override? (yes/no): ");
                 String ans = scanner.nextLine().trim();
                 if ("yes".equalsIgnoreCase(ans) || "y".equalsIgnoreCase(ans)) {
                     Patient saved = patientService.registerPatient(p, true);
@@ -341,24 +410,41 @@ public class ConsoleMenu {
     // 2. PATIENT SEARCH
     // =========================================================================
     private void handleSearchPatients() {
-        authService.requireRole(Role.ADMIN, Role.RECEPTION, Role.DOCTOR, Role.BILLING);
+        authService.requirePermission(Permission.SEARCH_PATIENT);
         System.out.println("\n" + "-".repeat(50));
         System.out.println("  SEARCH PATIENTS (Type 'cancel' to abort)");
         System.out.println("-".repeat(50));
 
-        System.out.print("Enter search keyword (UHID, Name, Phone, or ABHA): ");
+        System.out.print("Enter search keyword (ID, UHID, Name, Phone, or ABHA): ");
         String kw = scanner.nextLine().trim();
         if ("cancel".equalsIgnoreCase(kw)) {
             throw new CancelOperationException();
         }
 
-        List<Patient> list = patientService.searchPatients(kw);
-        if (list.isEmpty()) {
-            printWarning("No patients found matching keyword: '" + kw + "'.");
-            return;
-        }
+        int page = 0;
+        int pageSize = 10;
+        while (true) {
+            List<Patient> list = patientService.searchPatients(kw, page, pageSize, true);
+            if (list.isEmpty()) {
+                if (page == 0) {
+                    printWarning("No patients found matching keyword: '" + kw + "'.");
+                } else {
+                    printInfo("No more patient records.");
+                }
+                return;
+            }
 
-        printPatientTable(list);
+            System.out.printf("%nPage %d (showing %d record(s)):%n", page + 1, list.size());
+            printPatientTable(list);
+            if (list.size() < pageSize) {
+                return;
+            }
+            System.out.print("View next page? (yes/no): ");
+            if (!"yes".equalsIgnoreCase(scanner.nextLine().trim())) {
+                return;
+            }
+            page++;
+        }
     }
 
     // =========================================================================
@@ -1619,5 +1705,272 @@ public class ConsoleMenu {
                     + "could not be recorded."
             );
         }
+    }
+
+    private void handlePatientManagement(User user) {
+        authService.requirePermission(Permission.VIEW_PATIENT_PROFILE);
+
+        while (true) {
+            System.out.println("\n" + "=".repeat(60));
+            System.out.println("       CAREPLUS - PATIENT MANAGEMENT");
+            System.out.println("=".repeat(60));
+            System.out.println("1. Register New Patient");
+            System.out.println("2. Search Patients");
+            System.out.println("3. View Patient Profile");
+            System.out.println("4. Update Patient Information");
+            System.out.println("5. View Patient Visit History");
+            System.out.println("6. Review Potential Duplicate Patients");
+            System.out.println("7. Change Patient Record Status");
+            System.out.println("0. Back to Main Menu");
+            System.out.print("\nEnter your choice: ");
+
+            String choice = scanner.nextLine().trim();
+
+            try {
+                switch (choice) {
+                    case "1" -> handleRegisterPatient(user);
+                    case "2" -> handleSearchPatients();
+                    case "3" -> handleViewPatientProfile(user);
+                    case "4" -> handleUpdatePatient(user);
+                    case "5" -> handleViewPatientHistory(user);
+                    case "6" -> handleReviewDuplicatePatients();
+                    case "7" -> handleChangePatientStatus();
+                    case "0" -> {
+                        return;
+                    }
+                    default -> printWarning("Invalid menu option.");
+                }
+            } catch (CancelOperationException ce) {
+                printInfo("Operation cancelled.");
+            } catch (ValidationException ve) {
+                printWarning("Validation Error: " + ve.getMessage());
+            } catch (HmsException he) {
+                printError("Action Failed: " + he.getMessage());
+            }
+        }
+    }
+
+    private Patient resolvePatientFromPrompt() {
+        System.out.print("Enter Patient UHID (or numeric ID, or 'cancel'): ");
+        String input = scanner.nextLine().trim();
+        if ("cancel".equalsIgnoreCase(input)) {
+            throw new CancelOperationException();
+        }
+        if (input.matches("^\\d+$")) {
+            return patientService.findById(Integer.parseInt(input));
+        }
+        return patientService.findByUhid(input);
+    }
+
+    private void handleViewPatientProfile(User user) {
+        authService.requirePermission(Permission.VIEW_PATIENT_PROFILE);
+        Patient p = resolvePatientFromPrompt();
+
+        System.out.println("\n" + "-".repeat(60));
+        System.out.println("  PATIENT PROFILE");
+        System.out.println("-".repeat(60));
+        System.out.println("Patient ID   : " + p.getPatientId());
+        System.out.println("UHID         : " + p.getUhid());
+        System.out.println("Full Name    : " + p.getFullName());
+        System.out.println("Status       : " + (p.isActive() ? "ACTIVE" : "INACTIVE"));
+        System.out.println("Gender / Age : " + p.getGender() + " / " + p.getAge()
+                + (p.getDateOfBirth() != null ? " (DOB: " + p.getDateOfBirth() + ")" : ""));
+        System.out.println("Mobile       : " + p.getPhone());
+        if (p.getAltPhone() != null) {
+            System.out.println("Alt Mobile   : " + p.getAltPhone());
+        }
+        if (p.getEmail() != null) {
+            System.out.println("Email        : " + p.getEmail());
+        }
+        if (p.getAbhaId() != null) {
+            System.out.println("ABHA ID      : " + p.getAbhaId());
+        }
+        System.out.println("Referral     : " + p.getReferralSource());
+        System.out.println("Address      : " + formatAddressSummary(p));
+        if (p.getEmergencyContactName() != null || p.getEmergencyContactPhone() != null) {
+            System.out.println("Emergency    : "
+                    + (p.getEmergencyContactName() == null ? "-" : p.getEmergencyContactName())
+                    + " (" + (p.getEmergencyContactRelation() == null ? "-" : p.getEmergencyContactRelation()) + ") "
+                    + (p.getEmergencyContactPhone() == null ? "" : p.getEmergencyContactPhone()));
+        }
+
+        // Clinical details restricted to clinical/reception/admin roles (hidden from BILLING)
+        if (user.getRole() != Role.BILLING) {
+            System.out.println("Blood Group  : " + (p.getBloodGroup() == null ? "-" : p.getBloodGroup()));
+            System.out.println("Allergies    : " + (p.getAllergies() == null ? "None recorded" : p.getAllergies()));
+        }
+        System.out.println("Registered   : " + p.getCreatedAt());
+        System.out.println("-".repeat(60));
+    }
+
+    private void handleUpdatePatient(User user) {
+        authService.requirePermission(Permission.UPDATE_PATIENT);
+        Patient existing = resolvePatientFromPrompt();
+        java.time.LocalDateTime expectedUpdatedAt = existing.getUpdatedAt();
+
+        System.out.println("\nUpdating Patient " + existing.getUhid() + " (press Enter to keep current value):");
+
+        System.out.print("Full Name [" + existing.getFullName() + "]: ");
+        String name = scanner.nextLine().trim();
+        if (!name.isEmpty()) {
+            existing.setFullName(name);
+        }
+
+        System.out.print("Mobile [" + existing.getPhone() + "]: ");
+        String phone = scanner.nextLine().trim();
+        if (!phone.isEmpty()) {
+            existing.setPhone(phone);
+        }
+
+        System.out.print("Alternate Mobile [" + (existing.getAltPhone() == null ? "" : existing.getAltPhone()) + "]: ");
+        String alt = scanner.nextLine().trim();
+        if (!alt.isEmpty()) {
+            existing.setAltPhone(alt);
+        }
+
+        System.out.print("Email [" + (existing.getEmail() == null ? "" : existing.getEmail()) + "]: ");
+        String email = scanner.nextLine().trim();
+        if (!email.isEmpty()) {
+            existing.setEmail(email);
+        }
+
+        System.out.print("Blood Group [" + (existing.getBloodGroup() == null ? "" : existing.getBloodGroup()) + "]: ");
+        String blood = scanner.nextLine().trim();
+        if (!blood.isEmpty()) {
+            existing.setBloodGroup(blood);
+        }
+
+        System.out.print("Address [" + (existing.getAddress() == null ? "" : existing.getAddress()) + "]: ");
+        String addr = scanner.nextLine().trim();
+        if (!addr.isEmpty()) {
+            existing.setAddress(addr);
+        }
+
+        System.out.print("City [" + (existing.getCity() == null ? "" : existing.getCity()) + "]: ");
+        String city = scanner.nextLine().trim();
+        if (!city.isEmpty()) {
+            existing.setCity(city);
+        }
+
+        System.out.print("State [" + (existing.getState() == null ? "" : existing.getState()) + "]: ");
+        String state = scanner.nextLine().trim();
+        if (!state.isEmpty()) {
+            existing.setState(state);
+        }
+
+        System.out.print("PIN Code [" + (existing.getPinCode() == null ? "" : existing.getPinCode()) + "]: ");
+        String pin = scanner.nextLine().trim();
+        if (!pin.isEmpty()) {
+            existing.setPinCode(pin);
+        }
+
+        System.out.print("Emergency Contact Name [" + (existing.getEmergencyContactName() == null ? "" : existing.getEmergencyContactName()) + "]: ");
+        String ecName = scanner.nextLine().trim();
+        if (!ecName.isEmpty()) {
+            existing.setEmergencyContactName(ecName);
+        }
+
+        System.out.print("Emergency Contact Phone [" + (existing.getEmergencyContactPhone() == null ? "" : existing.getEmergencyContactPhone()) + "]: ");
+        String ecPhone = scanner.nextLine().trim();
+        if (!ecPhone.isEmpty()) {
+            existing.setEmergencyContactPhone(ecPhone);
+        }
+
+        System.out.print("Referral Source [" + (existing.getReferralSource() == null ? "" : existing.getReferralSource()) + "]: ");
+        String ref = scanner.nextLine().trim();
+        if (!ref.isEmpty()) {
+            existing.setReferralSource(ref);
+        }
+
+        if (!confirmStaffAction()) {
+            return;
+        }
+
+        Patient updated = patientService.updatePatient(existing, expectedUpdatedAt);
+        printSuccess("Updated patient record " + updated.getUhid() + " successfully.");
+    }
+
+    private void handleViewPatientHistory(User user) {
+        authService.requirePermission(Permission.VIEW_PATIENT_HISTORY);
+        Patient target = resolvePatientFromPrompt();
+        PatientHistorySummary summary = patientService.getPatientHistory(target.getPatientId());
+
+        System.out.println("\n" + "=".repeat(64));
+        System.out.println("  PATIENT VISIT HISTORY | " + summary.patient().getUhid()
+                + " | " + summary.patient().getFullName());
+        System.out.println("=".repeat(64));
+
+        if (user.getRole() != Role.BILLING) {
+            System.out.println("\n--- OPD Appointments (" + summary.appointments().size() + ") ---");
+            for (Appointment a : summary.appointments()) {
+                System.out.printf("  #%d | %s %s | Token %d | Doctor ID %d | %s | %s%n",
+                        a.getAppointmentId(), a.getAppointmentDate(), a.getSlotTime(),
+                        a.getTokenNo(), a.getDoctorId(), a.getVisitType(), a.getStatus());
+            }
+
+            System.out.println("\n--- IPD Admissions (" + summary.ipdAdmissions().size() + ") ---");
+            for (IpdAdmission ipd : summary.ipdAdmissions()) {
+                System.out.printf("  #%d | Bed ID %d | Doctor ID %d | %s | %s%n",
+                        ipd.getAdmissionId(), ipd.getBedId(), ipd.getDoctorId(),
+                        ipd.getStatus(), ipd.getAdmissionNotes() == null ? "-" : ipd.getAdmissionNotes());
+            }
+        }
+
+        if (user.getRole() != Role.DOCTOR) {
+            System.out.println("\n--- Invoices (" + summary.invoices().size() + ") ---");
+            for (Invoice inv : summary.invoices()) {
+                System.out.printf("  %s | Total INR %s | Paid INR %s | Due INR %s | %s%n",
+                        inv.getInvoiceNo(), inv.getTotalAmount(), inv.getPaidAmount(),
+                        inv.getBalanceDue(), inv.getStatus());
+            }
+            System.out.printf("  Summary -> Billed: INR %s | Paid: INR %s | Outstanding: INR %s%n",
+                    summary.totalBilled(), summary.totalPaid(), summary.totalOutstanding());
+        }
+    }
+
+    private void handleReviewDuplicatePatients() {
+        authService.requirePermission(Permission.SEARCH_PATIENT);
+        System.out.print("Enter Mobile Number (optional): ");
+        String phone = scanner.nextLine().trim();
+        System.out.print("Enter Full Name (optional): ");
+        String name = scanner.nextLine().trim();
+        System.out.print("Enter ABHA ID (optional): ");
+        String abha = scanner.nextLine().trim();
+
+        Patient probe = new Patient();
+        probe.setPhone(phone.isEmpty() ? null : phone);
+        probe.setFullName(name);
+        probe.setAbhaId(abha.isEmpty() ? null : abha);
+
+        List<Patient> matches = patientService.findPotentialDuplicates(probe);
+        if (matches.isEmpty()) {
+            printInfo("No potential duplicate patients found.");
+            return;
+        }
+        printPatientTable(matches);
+    }
+
+    private void handleChangePatientStatus() {
+        authService.requirePermission(Permission.MANAGE_PATIENT_STATUS);
+        Patient target = resolvePatientFromPrompt();
+        System.out.printf("Patient %s (%s) is currently %s.%n",
+                target.getUhid(), target.getFullName(), target.isActive() ? "ACTIVE" : "INACTIVE");
+        boolean nextActive = !target.isActive();
+        System.out.print("Set status to " + (nextActive ? "ACTIVE" : "INACTIVE") + "? (yes/no): ");
+        if (!"yes".equalsIgnoreCase(scanner.nextLine().trim())) {
+            printInfo("Operation cancelled.");
+            return;
+        }
+        patientService.setPatientActiveStatus(target.getPatientId(), nextActive);
+        printSuccess("Patient " + target.getUhid() + " is now " + (nextActive ? "ACTIVE." : "INACTIVE."));
+    }
+
+    private String formatAddressSummary(Patient p) {
+        List<String> parts = new ArrayList<>();
+        if (p.getAddress() != null) parts.add(p.getAddress());
+        if (p.getCity() != null) parts.add(p.getCity());
+        if (p.getState() != null) parts.add(p.getState());
+        if (p.getPinCode() != null) parts.add(p.getPinCode());
+        return parts.isEmpty() ? "-" : String.join(", ", parts);
     }
 }

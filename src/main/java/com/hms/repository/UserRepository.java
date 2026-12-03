@@ -21,7 +21,7 @@ public class UserRepository {
                 SELECT user_id, branch_id, username,
                        password_hash, full_name, role,
                        is_active, must_change_password,
-                       updated_at
+                       session_version
                 FROM users
                 WHERE username = ? AND is_active = TRUE
                 """;
@@ -58,6 +58,7 @@ public class UserRepository {
                 UPDATE users
                 SET password_hash = ?,
                     must_change_password = FALSE,
+                    session_version = session_version + 1,
                     password_changed_at = CURRENT_TIMESTAMP,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE user_id = ?
@@ -97,8 +98,8 @@ public class UserRepository {
         u.setMustChangePassword(
                 rs.getBoolean("must_change_password")
         );
-        u.setUpdatedAt(
-                rs.getObject("updated_at", OffsetDateTime.class)
+        u.setSessionVersion(
+                rs.getInt("session_version")
         );
 
         return u;

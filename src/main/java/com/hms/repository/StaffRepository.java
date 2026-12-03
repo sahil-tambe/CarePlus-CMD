@@ -237,6 +237,7 @@ public class StaffRepository {
                 UPDATE users
                 SET password_hash = ?,
                     must_change_password = TRUE,
+                    session_version = session_version + 1,
                     password_changed_at = CURRENT_TIMESTAMP,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE branch_id = ?
@@ -443,6 +444,7 @@ public class StaffRepository {
                     updateSql = """
                             UPDATE users
                             SET role = ?,
+                                session_version = session_version + 1,
                                 updated_at = CURRENT_TIMESTAMP
                             WHERE user_id = ?
                               AND branch_id = ?
@@ -453,6 +455,7 @@ public class StaffRepository {
                     updateSql = """
                             UPDATE users
                             SET is_active = ?,
+                                session_version = session_version + 1,
                                 updated_at = CURRENT_TIMESTAMP
                             WHERE user_id = ?
                               AND branch_id = ?

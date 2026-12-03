@@ -74,7 +74,11 @@ public enum MenuAction {
 
     VIEW_AUDIT_LOGS(
         17, "View Security Audit Logs",
-        Permission.VIEW_AUDIT_LOGS);
+        Permission.VIEW_AUDIT_LOGS),
+
+    PATIENT_MANAGEMENT(
+        18, "Patient Management (Profile, Update, History & Status)",
+        Permission.VIEW_PATIENT_PROFILE);
 
     private final int option;
     private final String label;

@@ -40,8 +40,33 @@ class CarePlusConcurrencyIntegrationTest {
 
     @BeforeAll
     static void initTestSuite() throws Exception {
-        // Switch to the isolated test database
-        DatabaseConfig.switchDatabase("jdbc:postgresql://localhost:5432/hms_cmd_integration");
+        String testDbUrl = System.getenv("HMS_TEST_DB_URL");
+        if (testDbUrl == null || testDbUrl.isBlank()) {
+            throw new IllegalStateException(
+                    "HMS_TEST_DB_URL must be explicitly set to an isolated test database when HMS_RUN_DB_TESTS=true.");
+        }
+
+        String dbName = extractDatabaseName(testDbUrl);
+        Set<String> protectedDbs = Set.of("hms_cmd_manual", "hms_business_dev", "postgres", "template0", "template1");
+        if (protectedDbs.contains(dbName.toLowerCase(Locale.ROOT))) {
+            throw new IllegalStateException(
+                    "Refusing to run destructive integration tests against protected database: " + dbName);
+        }
+
+        String appUser = envOrDefault("HMS_DB_USERNAME", "careplus_app");
+        String appPassword = System.getenv("HMS_DB_PASSWORD");
+        if (appPassword == null) {
+            appPassword = DatabaseConfig.getProperty("db.password");
+        }
+
+        String adminUser = envOrDefault("HMS_TEST_ADMIN_USER", "postgres");
+        String adminPassword = System.getenv("HMS_TEST_ADMIN_PASSWORD");
+        if (adminPassword == null) {
+            adminPassword = "";
+        }
+
+        // Switch application pool to isolated test database using restricted application role
+        DatabaseConfig.switchDatabase(testDbUrl, appUser, appPassword);
 
         patientRepository = new PatientRepository();
         doctorRepository = new DoctorRepository();
@@ -53,12 +78,26 @@ class CarePlusConcurrencyIntegrationTest {
         billingService = new BillingService();
         ipdService = new IpdService(ipdRepository, billingService);
 
-        // Reset test data in hms_cmd_integration
-        try (Connection conn = DatabaseConfig.getConnection();
-             Statement stmt = conn.createStatement()) {
+        // Reset test data using dedicated test admin connection (keeps careplus_app without TRUNCATE)
+        try (Connection adminConn = java.sql.DriverManager.getConnection(testDbUrl, adminUser, adminPassword);
+             Statement stmt = adminConn.createStatement()) {
             stmt.execute("TRUNCATE TABLE audit_logs, payments, invoice_items, invoices, ipd_admissions, appointments, patients CASCADE;");
             stmt.execute("UPDATE beds SET status = 'AVAILABLE';");
         }
+    }
+
+    private static String extractDatabaseName(String jdbcUrl) {
+        String stripped = jdbcUrl.replace("jdbc:postgresql://", "");
+        String[] parts = stripped.split("/");
+        if (parts.length < 2) {
+            throw new IllegalArgumentException("Invalid PostgreSQL JDBC URL: " + jdbcUrl);
+        }
+        return parts[1].split("\\?")[0].trim();
+    }
+
+    private static String envOrDefault(String key, String fallback) {
+        String val = System.getenv(key);
+        return (val == null || val.isBlank()) ? fallback : val.trim();
     }
 
     @AfterAll

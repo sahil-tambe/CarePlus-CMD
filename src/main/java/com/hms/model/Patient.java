@@ -1,5 +1,6 @@
 package com.hms.model;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 public class Patient {
@@ -8,13 +9,26 @@ public class Patient {
     private String abhaId;
     private String fullName;
     private String phone;
+    private String altPhone;
+    private String email;
+    private LocalDate dateOfBirth;
     private int age;
     private Gender gender;
     private String bloodGroup;
     private String allergies;
     private String referralSource;
     private String address;
+    private String city;
+    private String state;
+    private String pinCode;
+    private String emergencyContactName;
+    private String emergencyContactPhone;
+    private String emergencyContactRelation;
+    private Integer registeredBy;
+    private boolean active = true;
     private LocalDateTime createdAt;
+    private LocalDateTime updatedAt;
+    private Integer updatedBy;
 
     public int getPatientId() {
         return patientId;
@@ -54,6 +68,30 @@ public class Patient {
 
     public void setPhone(String phone) {
         this.phone = phone;
+    }
+
+    public String getAltPhone() {
+        return altPhone;
+    }
+
+    public void setAltPhone(String altPhone) {
+        this.altPhone = altPhone;
+    }
+
+    public String getEmail() {
+        return email;
+    }
+
+    public void setEmail(String email) {
+        this.email = email;
+    }
+
+    public LocalDate getDateOfBirth() {
+        return dateOfBirth;
+    }
+
+    public void setDateOfBirth(LocalDate dateOfBirth) {
+        this.dateOfBirth = dateOfBirth;
     }
 
     public int getAge() {
@@ -104,11 +142,91 @@ public class Patient {
         this.address = address;
     }
 
+    public String getCity() {
+        return city;
+    }
+
+    public void setCity(String city) {
+        this.city = city;
+    }
+
+    public String getState() {
+        return state;
+    }
+
+    public void setState(String state) {
+        this.state = state;
+    }
+
+    public String getPinCode() {
+        return pinCode;
+    }
+
+    public void setPinCode(String pinCode) {
+        this.pinCode = pinCode;
+    }
+
+    public String getEmergencyContactName() {
+        return emergencyContactName;
+    }
+
+    public void setEmergencyContactName(String emergencyContactName) {
+        this.emergencyContactName = emergencyContactName;
+    }
+
+    public String getEmergencyContactPhone() {
+        return emergencyContactPhone;
+    }
+
+    public void setEmergencyContactPhone(String emergencyContactPhone) {
+        this.emergencyContactPhone = emergencyContactPhone;
+    }
+
+    public String getEmergencyContactRelation() {
+        return emergencyContactRelation;
+    }
+
+    public void setEmergencyContactRelation(String emergencyContactRelation) {
+        this.emergencyContactRelation = emergencyContactRelation;
+    }
+
+    public Integer getRegisteredBy() {
+        return registeredBy;
+    }
+
+    public void setRegisteredBy(Integer registeredBy) {
+        this.registeredBy = registeredBy;
+    }
+
+    public boolean isActive() {
+        return active;
+    }
+
+    public void setActive(boolean active) {
+        this.active = active;
+    }
+
     public LocalDateTime getCreatedAt() {
         return createdAt;
     }
 
     public void setCreatedAt(LocalDateTime createdAt) {
         this.createdAt = createdAt;
+    }
+
+    public LocalDateTime getUpdatedAt() {
+        return updatedAt;
+    }
+
+    public void setUpdatedAt(LocalDateTime updatedAt) {
+        this.updatedAt = updatedAt;
+    }
+
+    public Integer getUpdatedBy() {
+        return updatedBy;
+    }
+
+    public void setUpdatedBy(Integer updatedBy) {
+        this.updatedBy = updatedBy;
     }
 }

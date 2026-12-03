@@ -1,7 +1,5 @@
 package com.hms.model;
 
-import java.time.OffsetDateTime;
-
 public class User {
     private int userId;
     private int branchId;
@@ -11,7 +9,7 @@ public class User {
     private Role role;
     private boolean active;
     private boolean mustChangePassword;
-    private OffsetDateTime updatedAt;
+    private int sessionVersion = 1;
 
     public int getUserId() {
         return userId;
@@ -79,11 +77,11 @@ public class User {
         this.mustChangePassword = mustChangePassword;
     }
 
-    public OffsetDateTime getUpdatedAt() {
-        return updatedAt;
+    public int getSessionVersion() {
+        return sessionVersion;
     }
 
-    public void setUpdatedAt(OffsetDateTime updatedAt) {
-        this.updatedAt = updatedAt;
+    public void setSessionVersion(int sessionVersion) {
+        this.sessionVersion = sessionVersion;
     }
 }

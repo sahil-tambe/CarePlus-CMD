@@ -29,6 +29,12 @@ class PatientServiceTest {
         }
 
         @Override
+        public List<Patient> findPotentialDuplicates(
+                String phone, String fullName, java.time.LocalDate dob, String abhaId) {
+            return Collections.emptyList();
+        }
+
+        @Override
         public Patient save(Patient patient) {
             patient.setPatientId(999);
             patient.setUhid("HMS-2026-9999");

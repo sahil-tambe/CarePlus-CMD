@@ -93,7 +93,8 @@
   - **Skipped:** 6 (`CarePlusConcurrencyIntegrationTest`)
   - **Result:** `BUILD SUCCESS`
 - **Live DB Integration Suite (`CarePlusConcurrencyIntegrationTest`):**
-  - **Blocked / Errored (1 setup error in `@BeforeAll`):** Failed with `FATAL: role "hms_app" does not exist` because `application.properties` specifies `db.username=hms_app` and `CarePlusConcurrencyIntegrationTest` hardcodes `hms_cmd_integration` and executes `TRUNCATE TABLE ... CASCADE` (disallowed for `careplus_app`).
+  - **Resolved in Phase 13 Milestone A:** Removed hardcoded `hms_cmd_integration`, separated `TRUNCATE` fixture setup (`HMS_TEST_ADMIN_USER`) from `careplus_app`, added protection against `hms_cmd_manual` / `hms_business_dev`, and replaced `updated_at` session tracking with `users.session_version`.
+  - **Verified on isolated `hms_cmd_test`:** **6/6 tests passed, 0 failures, 0 errors, 0 skipped** (`BUILD SUCCESS`).
 
 ## 10. Database Permission Verification
 
