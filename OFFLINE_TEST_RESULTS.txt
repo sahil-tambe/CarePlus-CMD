@@ -1,0 +1,21 @@
+PASS valid subtotal
+PASS unpaid invoice
+PASS fully waived invoice
+PASS UPI reference accepted for manual reconciliation
+PASS valid pharmacy item
+PASS empty invoice
+PASS negative quantity
+PASS negative unit price
+PASS discount exceeds subtotal
+PASS combined waiver and discount exceed subtotal
+PASS overpayment
+PASS negative payment
+PASS missing payment method
+PASS missing UPI reference
+PASS placeholder UPI reference
+PASS fractional paise
+PASS amount overflow
+PASS medicine ID missing
+PASS medicine ID on non-pharmacy item
+PASS unknown item type
+TOTAL: 20 passed

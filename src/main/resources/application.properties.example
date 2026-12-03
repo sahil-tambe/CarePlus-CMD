@@ -1,0 +1,12 @@
+hospital.name=CarePlus Demo Clinic
+hospital.branch=Main Branch
+hospital.address=Configure clinic address
+hospital.phone=Configure clinic phone
+hospital.regNo=Configure registration number
+hospital.upiId=
+db.url=jdbc:postgresql://localhost:5432/hms_db
+db.username=hms_app
+db.password=
+db.pool.maxSize=10
+clinic.plan=CLINIC_PRO
+clinic.demo=false

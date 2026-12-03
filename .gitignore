@@ -1,0 +1,18 @@
+# Maven & Java build output
+target/
+*.class
+*.jar
+*.log
+hs_err_pid*
+
+# IDE & OS files
+.idea/
+.vscode/
+*.iml
+.DS_Store
+
+# Sensitive config & runtime clinic exports
+src/main/resources/application.properties
+receipts/*
+reports/*
+backups/*
