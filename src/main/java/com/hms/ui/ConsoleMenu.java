@@ -12,6 +12,8 @@ import com.hms.service.*;
 import com.hms.util.CsvExporter;
 import com.hms.util.PdfReceiptGenerator;
 import com.hms.util.WhatsAppShareUtil;
+import com.hms.security.Permission;
+import com.hms.security.MenuAction;
 
 import java.math.BigDecimal;
 import java.nio.file.Path;
@@ -34,7 +36,8 @@ public class ConsoleMenu {
 
     private final AuthService authService = new AuthService(userRepository);
     private final PatientService patientService = new PatientService(patientRepository);
-    private final AppointmentService appointmentService = new AppointmentService(appointmentRepository, doctorRepository);
+    private final AppointmentService appointmentService = new AppointmentService(appointmentRepository,
+            doctorRepository);
     private final BillingService billingService = new BillingService();
     private final IpdService ipdService = new IpdService(ipdRepository, billingService);
     private final AutomationScheduler scheduler = new AutomationScheduler();
@@ -64,9 +67,7 @@ public class ConsoleMenu {
                     continue;
                 }
 
-                System.out.print("Password: ");
-                if (!scanner.hasNextLine()) break;
-                String password = scanner.nextLine();
+                String password = readSecurePassword();
 
                 User loggedIn = authService.login(username, password);
                 printSuccess("Authentication successful! Welcome, " + loggedIn.getFullName() + " [" + loggedIn.getRole() + "]");
@@ -88,66 +89,137 @@ public class ConsoleMenu {
     }
 
     private void runRoleMenu(User user) {
-        while (true) {
-            System.out.println("\n" + "=".repeat(64));
-            System.out.printf("  MAIN MENU | User: %s | Role: %s%n", user.getFullName(), user.getRole());
-            System.out.println("=".repeat(64));
-            System.out.println("  [1] Register New Patient (UHID / ABHA / Referral)");
-            System.out.println("  [2] Search Patients (by UHID, Name, Phone, ABHA)");
-            System.out.println("  [3] Book OPD Appointment (Doctor, Slot & Auto Token)");
-            System.out.println("  [4] View Today's Appointment Queue");
-            System.out.println("  [5] Update Appointment Consultation Status");
-            System.out.println("  [6] Create Invoice & Record Payment (PDF & UPI Receipt)");
-            System.out.println("  [7] IPD Bed Management & Inpatient Admission");
-            System.out.println("  [8] IPD Patient Discharge & Bill Finalization");
-            System.out.println("  [9] Hospital Analytics & Revenue Overview");
-            System.out.println(" [10] Export Patients to CSV");
-            System.out.println(" [11] Run Pharmacy Expiry Check & Database Backup");
-            System.out.println(" [12] Record Outstanding Invoice Payment");
-            System.out.println(" [13] Find Outstanding Bills / Reprint Invoice");
-            System.out.println(" [14] View Pharmacy Catalog");
-            System.out.println("  [0] Logout to Login Screen");
-            System.out.println("-".repeat(64));
-            System.out.print("Enter your choice (0-14): ");
 
-            if (!scanner.hasNextLine()) return;
-            String choice = scanner.nextLine().trim();
-            try {
-                switch (choice) {
-                    case "1" -> handleRegisterPatient(user);
-                    case "2" -> handleSearchPatients();
-                    case "3" -> handleBookAppointment(user);
-                    case "4" -> handleViewQueue(user);
-                    case "5" -> handleUpdateAppointmentStatus(user);
-                    case "6" -> handleBilling(user);
-                    case "7" -> handleIpdAdmission(user);
-                    case "8" -> handleIpdDischarge(user);
-                    case "9" -> handleHospitalAnalytics(user);
-                    case "10" -> handleExportPatientsCsv();
-                    case "11" -> handlePharmacyAlertsAndBackup(user);
-                    case "12" -> handleOutstandingPayment(user);
-                    case "13" -> handleInvoiceLookup();
-                    case "14" -> handleMedicineCatalog();
-                    case "0", "logout", "exit" -> {
-                        return;
-                    }
-                    default -> printWarning("Invalid menu option '" + choice + "'. Please choose 0 to 14.");
-                }
-            } catch (CancelOperationException ce) {
-                printInfo("Operation cancelled by user. Returning to main menu.");
-            } catch (ValidationException ve) {
-                printWarning("Validation Error: " + ve.getMessage());
-            } catch (ResourceNotFoundException re) {
-                printWarning("Not Found: " + re.getMessage());
-            } catch (HmsException e) {
-                printError("Action Failed: " + e.getMessage());
-            } catch (java.util.NoSuchElementException eof) {
-                return;
-            } catch (Exception ex) {
-                printError("Unexpected operation error. Contact administrator.");
+    while (true) {
+
+        System.out.println("\n" + "=".repeat(64));
+
+        System.out.printf(
+                "  MAIN MENU | User: %s | Role: %s%n",
+                user.getFullName(),
+                user.getRole()
+        );
+
+        System.out.println("=".repeat(64));
+
+        // Display only authorized options
+        for (MenuAction action : MenuAction.values()) {
+
+            if (authService.hasPermission(
+                    action.getPermission())) {
+
+                System.out.printf(
+                        " [%2d] %s%n",
+                        action.getOption(),
+                        action.getLabel(user.getRole())
+                );
             }
         }
+
+        System.out.println("  [0] Logout to Login Screen");
+        System.out.println("-".repeat(64));
+        System.out.print("Enter your choice: ");
+
+        if (!scanner.hasNextLine()) {
+            return;
+        }
+
+        String choice = scanner.nextLine().trim();
+
+        try {
+
+            if ("0".equals(choice)
+                    || "logout".equalsIgnoreCase(choice)
+                    || "exit".equalsIgnoreCase(choice)) {
+                return;
+            }
+
+            // Find the requested menu action
+            MenuAction action = MenuAction
+                    .fromChoice(choice)
+                    .orElseThrow(() ->
+                            new ValidationException(
+                                    "Invalid menu option: " + choice
+                            )
+                    );
+
+            // Block unauthorized access
+            authService.requirePermission(
+                    action.getPermission()
+            );
+
+            // Execute the authorized operation
+            switch (choice) {
+
+                case "1" -> handleRegisterPatient(user);
+
+                case "2" -> handleSearchPatients();
+
+                case "3" -> handleBookAppointment(user);
+
+                case "4" -> handleViewQueue(user);
+
+                case "5" -> handleUpdateAppointmentStatus(user);
+
+                case "6" -> handleBilling(user);
+
+                case "7" -> handleIpdAdmission(user);
+
+                case "8" -> handleIpdDischarge(user);
+
+                case "9" -> handleHospitalAnalytics(user);
+
+                case "10" -> handleExportPatientsCsv();
+
+                case "11" -> handlePharmacyAlertsAndBackup(user);
+
+                case "12" -> handleOutstandingPayment(user);
+
+                case "13" -> handleInvoiceLookup();
+
+                case "14" -> handleMedicineCatalog();
+
+                default -> printWarning(
+                        "Invalid menu option."
+                );
+            }
+
+        } catch (CancelOperationException ce) {
+
+            printInfo(
+                    "Operation cancelled by user. Returning to main menu."
+            );
+
+        } catch (ValidationException ve) {
+
+            printWarning(
+                    "Validation Error: " + ve.getMessage()
+            );
+
+        } catch (ResourceNotFoundException re) {
+
+            printWarning(
+                    "Not Found: " + re.getMessage()
+            );
+
+        } catch (HmsException e) {
+
+            printError(
+                    "Action Failed: " + e.getMessage()
+            );
+
+        } catch (java.util.NoSuchElementException eof) {
+
+            return;
+
+        } catch (Exception ex) {
+
+            printError(
+                    "Unexpected operation error. Contact administrator."
+            );
+        }
     }
+}
 
     // =========================================================================
     // 1. PATIENT REGISTRATION
@@ -377,11 +449,12 @@ public class ConsoleMenu {
             };
 
             Integer medicineId = null;
-            if (user.getRole() == Role.PHARMACIST && !"PHARMACY".equals(itemType)) throw new ValidationException("Pharmacy staff may only bill pharmacy items.");
-            if ("PHARMACY".equals(itemType)) {
-                handleMedicineCatalog();
-                medicineId = promptInt("Enter Medicine ID (from pharmacy catalog): ", 1, 999999);
-            }
+            if (!"PHARMACY".equals(itemType)) {
+
+    authService.requirePermission(
+            Permission.NON_PHARMACY_BILLING
+    );
+}
 
             String desc;
             BigDecimal price;
@@ -637,7 +710,11 @@ public class ConsoleMenu {
     private void handlePharmacyAlertsAndBackup(User user) {
         authService.requireRole(Role.ADMIN, Role.PHARMACIST);
         scheduler.runPharmacyAlerts();
-        if (user.getRole() == Role.ADMIN) scheduler.runDatabaseBackup();
+        if (authService.hasPermission(
+                Permission.DATABASE_BACKUP)) {
+
+            scheduler.runDatabaseBackup();
+        }
         printInfo("Pharmacy check requested; administrators may also request backup. Check logs for actual result.");
         System.out.println("  Check the terminal logs and 'backups/' directory for output files.");
     }
@@ -950,5 +1027,66 @@ public class ConsoleMenu {
 
     private void printError(String msg) {
         System.out.println("[ERROR] " + msg);
+    }
+
+    private String readSecurePassword() {
+
+        boolean echoDisabled = false;
+
+        try {
+            Process process = new ProcessBuilder(
+                    "sh", "-c", "stty -echo < /dev/tty")
+                    .redirectError(ProcessBuilder.Redirect.INHERIT)
+                    .start();
+
+            echoDisabled = process.waitFor() == 0;
+
+            if (!echoDisabled) {
+                throw new IllegalStateException(
+                        "Secure password input is unavailable."
+                );
+            }
+
+            System.out.print("Password: ");
+            System.out.flush();
+
+            return scanner.nextLine();
+
+        } catch (InterruptedException e) {
+
+            Thread.currentThread().interrupt();
+
+            throw new IllegalStateException(
+                    "Password input interrupted.", e
+            );
+
+        } catch (java.io.IOException e) {
+
+            throw new IllegalStateException(
+                    "Unable to initialize secure password input.", e
+            );
+
+        } finally {
+
+            if (echoDisabled) {
+                try {
+                    new ProcessBuilder(
+                            "sh", "-c", "stty echo < /dev/tty")
+                            .inheritIO()
+                            .start()
+                            .waitFor();
+
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+
+                } catch (java.io.IOException e) {
+                    System.err.println(
+                            "Unable to restore terminal echo. Run: stty echo"
+                    );
+                }
+            }
+
+            System.out.println();
+        }
     }
 }

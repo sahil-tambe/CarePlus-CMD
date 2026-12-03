@@ -13,28 +13,74 @@ import java.util.Optional;
 
 public class UserRepository {
 
+    // Find an active employee by username
     public Optional<User> findActiveByUsername(String username) {
+
         String sql = """
-                SELECT user_id, branch_id, username, password_hash, full_name, role, is_active
+                SELECT user_id, branch_id, username,
+                       password_hash, full_name, role, is_active
                 FROM users
                 WHERE username = ? AND is_active = TRUE
                 """;
+
         try (Connection conn = DatabaseConfig.getConnection();
-                PreparedStatement ps = conn.prepareStatement(sql)) {
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+
             ps.setString(1, username);
+
             try (ResultSet rs = ps.executeQuery()) {
+
                 if (rs.next()) {
                     return Optional.of(mapRow(rs));
                 }
+
                 return Optional.empty();
             }
+
         } catch (SQLException e) {
-            throw new DatabaseException("Failed to look up user: " + username, e);
+
+            throw new DatabaseException(
+                    "Failed to look up user: " + username, e);
+        }
+    }
+
+    // NEW: Safely update employee password hash
+    public boolean updatePasswordHash(
+            int userId,
+            int branchId,
+            String expectedOldHash,
+            String newPasswordHash) {
+
+        String sql = """
+                UPDATE users
+                SET password_hash = ?
+                WHERE user_id = ?
+                  AND branch_id = ?
+                  AND password_hash = ?
+                  AND is_active = TRUE
+                """;
+
+        try (Connection conn = DatabaseConfig.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+
+            ps.setString(1, newPasswordHash);
+            ps.setInt(2, userId);
+            ps.setInt(3, branchId);
+            ps.setString(4, expectedOldHash);
+
+            return ps.executeUpdate() == 1;
+
+        } catch (SQLException e) {
+
+            throw new DatabaseException(
+                    "Failed to update employee password.", e);
         }
     }
 
     private User mapRow(ResultSet rs) throws SQLException {
+
         User u = new User();
+
         u.setUserId(rs.getInt("user_id"));
         u.setBranchId(rs.getInt("branch_id"));
         u.setUsername(rs.getString("username"));
@@ -42,6 +88,7 @@ public class UserRepository {
         u.setFullName(rs.getString("full_name"));
         u.setRole(Role.valueOf(rs.getString("role")));
         u.setActive(rs.getBoolean("is_active"));
+
         return u;
     }
 }

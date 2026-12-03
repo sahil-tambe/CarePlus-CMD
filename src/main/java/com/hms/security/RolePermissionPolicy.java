@@ -77,6 +77,14 @@ public final class RolePermissionPolicy {
         );
     }
 
+    // Allow every existing staff role to change its own password
+    static {
+
+        POLICY.values().forEach(
+                permissions -> permissions.add(CHANGE_PASSWORD)
+        );
+    }
+
     private RolePermissionPolicy() {
     }
 
