@@ -14,6 +14,13 @@ import com.hms.util.PdfReceiptGenerator;
 import com.hms.util.WhatsAppShareUtil;
 import com.hms.security.Permission;
 import com.hms.security.MenuAction;
+import com.hms.model.AuditAction;
+import com.hms.model.AuditOutcome;
+import com.hms.model.StaffSummary;
+import com.hms.repository.AuditRepository;
+import com.hms.repository.StaffRepository;
+import com.hms.service.AuditService;
+import com.hms.service.StaffManagementService;
 
 import java.math.BigDecimal;
 import java.nio.file.Path;
@@ -41,6 +48,8 @@ public class ConsoleMenu {
     private final BillingService billingService = new BillingService();
     private final IpdService ipdService = new IpdService(ipdRepository, billingService);
     private final AutomationScheduler scheduler = new AutomationScheduler();
+    private final AuditService auditService =
+            new AuditService(new AuditRepository());
 
     private static class CancelOperationException extends RuntimeException {
     }
@@ -90,7 +99,33 @@ public class ConsoleMenu {
 
     private void runRoleMenu(User user) {
 
+        if (user.isMustChangePassword()) {
+
+            System.out.println(
+                    "\n[SECURITY] You are using a temporary password."
+            );
+
+            System.out.println(
+                    "You must change your password before continuing."
+            );
+        }
+
     while (true) {
+
+        try {
+
+            authService.getCurrentUser();
+
+        } catch (ValidationException e) {
+
+            System.out.println(
+                    "[SECURITY] " + e.getMessage()
+            );
+
+            authService.logout();
+
+            return;
+        }
 
         System.out.println("\n" + "=".repeat(64));
 
@@ -178,6 +213,21 @@ public class ConsoleMenu {
                 case "13" -> handleInvoiceLookup();
 
                 case "14" -> handleMedicineCatalog();
+
+                case "15" -> {
+
+                    handleChangePassword();
+
+                    if (!authService.hasPermission(
+                            Permission.CHANGE_PASSWORD)) {
+
+                        return;
+                    }
+                }
+
+                case "16" -> handleStaffManagement();
+
+                case "17" -> handleViewAuditLogs();
 
                 default -> printWarning(
                         "Invalid menu option."
@@ -713,10 +763,19 @@ public class ConsoleMenu {
         if (authService.hasPermission(
                 Permission.DATABASE_BACKUP)) {
 
-            scheduler.runDatabaseBackup();
+            boolean backupSuccess = scheduler.runDatabaseBackup();
+            auditDatabaseBackup(
+                    authService.getCurrentUser(),
+                    backupSuccess ? AuditOutcome.SUCCESS : AuditOutcome.FAILURE
+            );
+            if (backupSuccess) {
+                printSuccess("Database backup completed successfully. Check 'backups/' directory.");
+            } else {
+                printError("Database backup failed. Check terminal logs for details.");
+            }
+        } else {
+            printInfo("Pharmacy expiry and stock check completed.");
         }
-        printInfo("Pharmacy check requested; administrators may also request backup. Check logs for actual result.");
-        System.out.println("  Check the terminal logs and 'backups/' directory for output files.");
     }
 
     // =========================================================================
@@ -1029,7 +1088,7 @@ public class ConsoleMenu {
         System.out.println("[ERROR] " + msg);
     }
 
-    private String readSecurePassword() {
+    private String readSecurePassword(String prompt) {
 
         boolean echoDisabled = false;
 
@@ -1047,7 +1106,7 @@ public class ConsoleMenu {
                 );
             }
 
-            System.out.print("Password: ");
+            System.out.print(prompt);
             System.out.flush();
 
             return scanner.nextLine();
@@ -1087,6 +1146,478 @@ public class ConsoleMenu {
             }
 
             System.out.println();
+        }
+    }
+
+    private String readSecurePassword() {
+        return readSecurePassword("Password: ");
+    }
+
+    private void handleChangePassword() {
+
+        authService.requirePermission(
+                Permission.CHANGE_PASSWORD
+        );
+
+        System.out.println("\n" + "-".repeat(50));
+        System.out.println("  CHANGE MY PASSWORD");
+        System.out.println("-".repeat(50));
+
+        System.out.println("Password requirements:");
+        System.out.println(" - Minimum 12 characters");
+        System.out.println(" - Maximum 72 UTF-8 bytes");
+        System.out.println(" - Must differ from current password");
+        System.out.println(" - Common passwords are not allowed");
+        System.out.println(" - Type 'cancel' to return to menu");
+
+        String currentPassword =
+                readSecurePassword("Current Password: ");
+
+        if ("cancel".equals(currentPassword)) {
+            return;
+        }
+
+        String newPassword =
+                readSecurePassword("New Password: ");
+
+        if ("cancel".equals(newPassword)) {
+            return;
+        }
+
+        String confirmPassword =
+                readSecurePassword("Confirm New Password: ");
+
+        if ("cancel".equals(confirmPassword)) {
+            return;
+        }
+
+        authService.changePassword(
+                currentPassword,
+                newPassword,
+                confirmPassword
+        );
+
+        System.out.println(
+                "\n[SUCCESS] Password changed successfully!"
+        );
+
+        System.out.println(
+                "[INFO] Please log in again using your new password."
+        );
+    }
+
+    private void handleStaffManagement() {
+
+        authService.requirePermission(
+                Permission.MANAGE_STAFF
+        );
+
+        StaffManagementService staffService =
+                new StaffManagementService(
+                        new StaffRepository(),
+                        authService
+                );
+
+        while (true) {
+
+            authService.requirePermission(
+                    Permission.MANAGE_STAFF
+            );
+
+            System.out.println("\n" + "=".repeat(55));
+            System.out.println("       CAREPLUS - STAFF MANAGEMENT");
+            System.out.println("=".repeat(55));
+
+            System.out.println("1. Register New Employee");
+            System.out.println("2. View All Employees");
+            System.out.println("3. Search Employee");
+            System.out.println("4. Update Employee Details");
+            System.out.println("5. Change Employee Role");
+            System.out.println("6. Activate Employee Account");
+            System.out.println("7. Deactivate Employee Account");
+            System.out.println("8. Reset Employee Password");
+            System.out.println("0. Back to Main Menu");
+
+            System.out.print("\nEnter your choice: ");
+
+            String choice = scanner.nextLine().trim();
+
+            try {
+
+                switch (choice) {
+
+                    case "1" -> registerNewStaff(staffService);
+
+                    case "2" -> {
+
+                        var employees = staffService.getAllStaff();
+
+                        if (employees.isEmpty()) {
+                            System.out.println("No employees found.");
+                        }
+
+                        for (StaffSummary employee : employees) {
+                            printStaffDetails(employee);
+                        }
+                    }
+
+                    case "3" -> printStaffDetails(
+                            staffService.getStaffById(readStaffId())
+                    );
+
+                    case "4" -> {
+
+                        int id = readStaffId();
+
+                        System.out.print("New Full Name: ");
+                        String name = scanner.nextLine();
+
+                        staffService.updateFullName(id, name);
+
+                        System.out.println(
+                                "[SUCCESS] Employee details updated."
+                        );
+                    }
+
+                    case "5" -> {
+
+                        int id = readStaffId();
+                        Role role = readStaffRole();
+
+                        if (confirmStaffAction()) {
+
+                            staffService.changeRole(id, role);
+
+                            System.out.println(
+                                    "[SUCCESS] Employee role updated."
+                            );
+                        }
+                    }
+
+                    case "6" -> {
+
+                        int id = readStaffId();
+
+                        if (confirmStaffAction()) {
+
+                            staffService.activateStaff(id);
+
+                            System.out.println(
+                                    "[SUCCESS] Employee activated."
+                            );
+                        }
+                    }
+
+                    case "7" -> {
+
+                        int id = readStaffId();
+
+                        if (confirmStaffAction()) {
+
+                            staffService.deactivateStaff(id);
+
+                            System.out.println(
+                                    "[SUCCESS] Employee deactivated."
+                            );
+                        }
+                    }
+
+                    case "8" -> resetEmployeePassword(staffService);
+
+                    case "0" -> {
+                        return;
+                    }
+
+                    default -> System.out.println(
+                            "[WARNING] Invalid menu option."
+                    );
+                }
+
+            } catch (NumberFormatException e) {
+
+                System.out.println(
+                        "[WARNING] Enter a valid employee ID."
+                );
+
+            } catch (ValidationException e) {
+
+                System.out.println(
+                        "[WARNING] " + e.getMessage()
+                );
+
+            } catch (com.hms.exception.DatabaseException e) {
+
+                System.out.println(
+                        "[ERROR] Staff operation failed."
+                );
+            }
+        }
+    }
+
+    private int readStaffId() {
+
+        System.out.print("Employee ID: ");
+
+        return Integer.parseInt(
+                scanner.nextLine().trim()
+        );
+    }
+
+    private Role readStaffRole() {
+
+        System.out.println("\nAvailable Roles:");
+
+        for (Role role : Role.values()) {
+            System.out.println(" - " + role.name());
+        }
+
+        System.out.print("Enter Role: ");
+
+        try {
+
+            return Role.valueOf(
+                    scanner.nextLine().trim()
+                            .toUpperCase(java.util.Locale.ROOT)
+            );
+
+        } catch (IllegalArgumentException e) {
+
+            throw new ValidationException(
+                    "Invalid employee role."
+            );
+        }
+    }
+
+    private boolean confirmStaffAction() {
+
+        System.out.print(
+                "Confirm this operation (yes/no): "
+        );
+
+        boolean confirmed = "yes".equalsIgnoreCase(
+                scanner.nextLine().trim()
+        );
+
+        if (!confirmed) {
+            System.out.println("[INFO] Operation cancelled.");
+        }
+
+        return confirmed;
+    }
+
+    private void printStaffDetails(StaffSummary staff) {
+
+        System.out.println("-".repeat(55));
+
+        System.out.println("Employee ID   : " + staff.userId());
+        System.out.println("Username      : " + staff.username());
+        System.out.println("Full Name     : " + staff.fullName());
+        System.out.println("Role          : " + staff.role());
+        System.out.println("Branch ID     : " + staff.branchId());
+
+        System.out.println("Account Status: "
+                + (staff.active() ? "ACTIVE" : "INACTIVE"));
+
+        System.out.println("Password Change Required: "
+                + (staff.mustChangePassword() ? "YES" : "NO"));
+
+        System.out.println("Created At    : " + staff.createdAt());
+
+        System.out.println("Last Login    : "
+                + (staff.lastLoginAt() == null
+                    ? "Not recorded"
+                    : staff.lastLoginAt()));
+
+        System.out.println("-".repeat(55));
+    }
+
+    private void registerNewStaff(
+            StaffManagementService staffService) {
+
+        System.out.println("\nREGISTER NEW EMPLOYEE");
+
+        System.out.print("Username: ");
+        String username = scanner.nextLine();
+
+        System.out.print("Full Name: ");
+        String fullName = scanner.nextLine();
+
+        Role role = readStaffRole();
+
+        String password =
+                readSecurePassword("Temporary Password: ");
+
+        String confirmation =
+                readSecurePassword("Confirm Password: ");
+
+        if (!confirmStaffAction()) {
+            return;
+        }
+
+        int employeeId = staffService.registerStaff(
+                username,
+                fullName,
+                role,
+                password,
+                confirmation
+        );
+
+        System.out.println(
+                "[SUCCESS] Employee registered successfully."
+        );
+
+        System.out.println("Employee ID: " + employeeId);
+    }
+
+    private void resetEmployeePassword(
+            StaffManagementService staffService) {
+
+        System.out.println("\nRESET EMPLOYEE PASSWORD");
+
+        int id = readStaffId();
+
+        StaffSummary staff = staffService.getStaffById(id);
+
+        printStaffDetails(staff);
+
+        String password =
+                readSecurePassword("New Temporary Password: ");
+
+        String confirmation =
+                readSecurePassword("Confirm Temporary Password: ");
+
+        if (!confirmStaffAction()) {
+            return;
+        }
+
+        staffService.resetStaffPassword(
+                id,
+                password,
+                confirmation
+        );
+
+        System.out.println(
+                "[SUCCESS] Employee password reset."
+        );
+    }
+
+    private void auditDatabaseBackup(
+            User actor,
+            AuditOutcome outcome) {
+
+        try {
+
+            auditService.record(
+                    actor,
+                    AuditAction.DATABASE_BACKUP,
+                    "DATABASE",
+                    "hms_cmd_manual",
+                    outcome
+            );
+
+        } catch (RuntimeException e) {
+
+            System.err.println(
+                    "[SECURITY WARNING] Backup audit recording failed."
+            );
+        }
+    }
+
+    private void handleViewAuditLogs() {
+
+        authService.requirePermission(
+                Permission.VIEW_AUDIT_LOGS
+        );
+
+        System.out.println("\n" + "=".repeat(70));
+        System.out.println("       CAREPLUS - SECURITY AUDIT LOGS");
+        System.out.println("=".repeat(70));
+
+        System.out.println("1. View latest 25 events");
+        System.out.println("2. View latest 50 events");
+        System.out.println("3. View latest 100 events");
+        System.out.println("0. Back to Main Menu");
+
+        System.out.print("\nEnter your choice: ");
+
+        String choice = scanner.nextLine().trim();
+
+        int limit = switch (choice) {
+            case "1" -> 25;
+            case "2" -> 50;
+            case "3" -> 100;
+            default -> 0;
+        };
+
+        if (limit == 0) {
+            return;
+        }
+
+        var logs = auditService.getRecentLogs(
+                authService,
+                limit
+        );
+
+        if (logs.isEmpty()) {
+
+            System.out.println("No audit records found.");
+
+        } else {
+
+            for (var log : logs) {
+
+                System.out.println("-".repeat(70));
+
+                System.out.println(
+                        "Audit ID   : " + log.auditId());
+
+                System.out.println(
+                        "Employee   : " + log.actorUsername());
+
+                System.out.println(
+                        "Action     : " + log.action());
+
+                System.out.println(
+                        "Outcome    : " + log.outcome());
+
+                System.out.println(
+                        "Target Type: " + log.targetType());
+
+                System.out.println(
+                        "Target ID  : " + log.targetId());
+
+                if (log.details() != null) {
+                    System.out.println(
+                            "Details    : " + log.details());
+                }
+
+                System.out.println(
+                        "Timestamp  : " + log.createdAt());
+            }
+
+            System.out.println("-".repeat(70));
+
+            System.out.println(
+                    "Total records displayed: " + logs.size()
+            );
+        }
+
+        try {
+
+            auditService.record(
+                    authService.getCurrentUser(),
+                    AuditAction.AUDIT_LOG_VIEWED,
+                    "AUDIT",
+                    String.valueOf(limit),
+                    AuditOutcome.SUCCESS
+            );
+
+        } catch (RuntimeException e) {
+
+            System.err.println(
+                    "[SECURITY WARNING] Audit viewing event "
+                    + "could not be recorded."
+            );
         }
     }
 }

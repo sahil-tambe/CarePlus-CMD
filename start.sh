@@ -3,7 +3,7 @@
 cd "$(dirname "$0")" || exit 1
 
 export HMS_DB_URL="jdbc:postgresql://localhost:5432/hms_cmd_manual"
-export HMS_DB_USERNAME="postgres"
+export HMS_DB_USERNAME="careplus_app"
 export HMS_CLINIC_DEMO="true"
 
 echo "Checking PostgreSQL connection..."

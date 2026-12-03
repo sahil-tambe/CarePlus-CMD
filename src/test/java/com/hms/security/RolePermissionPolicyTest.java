@@ -21,7 +21,7 @@ class RolePermissionPolicyTest {
 
     @Test
     void adminCanAccessAllOptions() {
-        assertEquals(15, visibleOptions(Role.ADMIN).size());
+        assertEquals(17, visibleOptions(Role.ADMIN).size());
 
         for (Permission permission : Permission.values()) {
             assertTrue(RolePermissionPolicy.hasPermission(

@@ -66,7 +66,15 @@ public enum MenuAction {
 
     CHANGE_MY_PASSWORD(
         15, "Change My Password",
-        CHANGE_PASSWORD);
+        CHANGE_PASSWORD),
+
+    MANAGE_STAFF(
+        16, "Manage Staff",
+        Permission.MANAGE_STAFF),
+
+    VIEW_AUDIT_LOGS(
+        17, "View Security Audit Logs",
+        Permission.VIEW_AUDIT_LOGS);
 
     private final int option;
     private final String label;

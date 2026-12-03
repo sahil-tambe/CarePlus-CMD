@@ -2,9 +2,14 @@ package com.hms.service;
 
 import com.hms.exception.ValidationException;
 import com.hms.config.DatabaseConfig;
+import com.hms.model.AuditAction;
+import com.hms.model.AuditOutcome;
 import com.hms.model.Role;
 import com.hms.model.User;
+import com.hms.repository.AuditRepository;
+import com.hms.repository.LoginAttemptRepository;
 import com.hms.repository.UserRepository;
+import com.hms.security.LoginAttemptService;
 import com.hms.security.PasswordPolicy;
 import com.hms.security.Permission;
 import com.hms.security.RolePermissionPolicy;
@@ -17,14 +22,33 @@ public class AuthService {
 
     private final UserRepository userRepository;
     private User currentUser;
+    private final LoginAttemptService loginAttemptService;
+    private final AuditService auditService;
 
     public AuthService(UserRepository userRepository) {
+        this(
+                userRepository,
+                new LoginAttemptService(new LoginAttemptRepository()),
+                new AuditService(new AuditRepository())
+        );
+    }
+
+    public AuthService(
+            UserRepository userRepository,
+            LoginAttemptService loginAttemptService,
+            AuditService auditService) {
         this.userRepository = userRepository;
+        this.loginAttemptService = loginAttemptService;
+        this.auditService = auditService;
     }
 
     // Authenticate employee
     public User login(String username, String plainPassword) {
 
+        // Clear any previous authentication session
+        this.currentUser = null;
+
+        // Validate login input
         if (username == null || username.isBlank()
                 || plainPassword == null
                 || plainPassword.isBlank()) {
@@ -34,15 +58,55 @@ public class AuthService {
             );
         }
 
-        User user = userRepository
-                .findActiveByUsername(username.trim())
-                .orElseThrow(() -> new ValidationException(
-                        "Invalid username or password."
-                ));
+        String cleanUsername = username.trim();
 
-        // Verify encrypted password
-        if (!BCrypt.checkpw(
+        // Check whether login is temporarily locked
+        try {
+
+            loginAttemptService.checkAllowed(cleanUsername);
+
+        } catch (ValidationException e) {
+
+            auditLogin(
+                    null,
+                    cleanUsername,
+                    AuditAction.LOGIN_LOCKED,
+                    AuditOutcome.DENIED
+            );
+
+            throw e;
+        }
+
+        // Retrieve active employee account
+        User user = userRepository
+                .findActiveByUsername(cleanUsername)
+                .orElse(null);
+
+        // Verify credentials
+        if (user == null || !BCrypt.checkpw(
                 plainPassword, user.getPasswordHash())) {
+
+            loginAttemptService.recordFailure(cleanUsername);
+
+            auditLogin(
+                    user,
+                    cleanUsername,
+                    AuditAction.LOGIN,
+                    AuditOutcome.FAILURE
+            );
+
+            if (loginAttemptService.isLocked(cleanUsername)) {
+
+                auditLogin(
+                        user,
+                        cleanUsername,
+                        AuditAction.LOGIN_LOCKED,
+                        AuditOutcome.DENIED
+                );
+            }
+
+            // Immediately notify when the limit is reached
+            loginAttemptService.checkAllowed(cleanUsername);
 
             throw new ValidationException(
                     "Invalid username or password."
@@ -65,31 +129,109 @@ public class AuthService {
                         "admin123", user.getPasswordHash()))) {
 
             throw new ValidationException(
-                    "Demo password disabled. Set a unique password before using this account."
+                    "Demo password disabled. "
+                    + "Set a unique password before using this account."
             );
         }
 
+        var updatedAt = userRepository.recordLastLoginAndReturnUpdatedAt(
+                user.getBranchId(),
+                user.getUserId(),
+                user.getPasswordHash()
+        );
+
+        if (updatedAt.isEmpty()) {
+
+            throw new ValidationException(
+                    "Account information has changed. "
+                    + "Please log in again."
+            );
+        }
+        user.setUpdatedAt(updatedAt.get());
+
+        // Reset failed attempts after successful authentication
+        loginAttemptService.recordSuccess(cleanUsername);
+
+        // Establish authenticated session
         this.currentUser = user;
+
+        auditLogin(
+                user,
+                cleanUsername,
+                AuditAction.LOGIN,
+                AuditOutcome.SUCCESS
+        );
 
         return user;
     }
 
     // Terminate current session
     public void logout() {
+
+        User previousUser = this.currentUser;
+
         this.currentUser = null;
+
+        auditUser(
+                previousUser,
+                AuditAction.LOGOUT,
+                AuditOutcome.SUCCESS
+        );
+    }
+
+    private User validateActiveSession() {
+
+        if (currentUser == null) {
+
+            throw new ValidationException(
+                    "Please log in first."
+            );
+        }
+
+        User freshUser = userRepository
+                .findActiveByUsername(
+                        currentUser.getUsername()
+                )
+                .orElse(null);
+
+        if (freshUser == null
+                || freshUser.getUserId()
+                    != currentUser.getUserId()
+                || freshUser.getBranchId()
+                    != currentUser.getBranchId()
+                || freshUser.getRole()
+                    != currentUser.getRole()
+                || freshUser.isMustChangePassword()
+                    != currentUser.isMustChangePassword()
+                || !java.util.Objects.equals(
+                        freshUser.getPasswordHash(),
+                        currentUser.getPasswordHash())
+                || (currentUser.getUpdatedAt() != null
+                        && !java.util.Objects.equals(
+                                freshUser.getUpdatedAt(),
+                                currentUser.getUpdatedAt()))) {
+
+            auditUser(
+                    currentUser,
+                    AuditAction.SESSION_REVOKED,
+                    AuditOutcome.SUCCESS
+            );
+
+            logout();
+
+            throw new ValidationException(
+                    "Your account access has changed. "
+                    + "Please log in again."
+            );
+        }
+
+        return freshUser;
     }
 
     // Retrieve authenticated employee
     public User getCurrentUser() {
 
-        if (currentUser == null) {
-
-            throw new ValidationException(
-                    "No active user session. Please log in first."
-            );
-        }
-
-        return currentUser;
+        return validateActiveSession();
     }
 
     // Existing role validation for backward compatibility
@@ -97,10 +239,31 @@ public class AuthService {
 
         User user = getCurrentUser();
 
+        if (user.isMustChangePassword()) {
+
+            auditUser(
+                    user,
+                    AuditAction.ACCESS_DENIED,
+                    AuditOutcome.DENIED,
+                    "reason=PASSWORD_CHANGE_REQUIRED"
+            );
+
+            throw new ValidationException(
+                    "You must change your temporary password first."
+            );
+        }
+
         boolean permitted = Arrays.stream(allowedRoles)
                 .anyMatch(r -> r == user.getRole());
 
         if (!permitted) {
+
+            auditUser(
+                    user,
+                    AuditAction.ACCESS_DENIED,
+                    AuditOutcome.DENIED,
+                    "requiredRoles=" + Arrays.toString(allowedRoles)
+            );
 
             throw new ValidationException(
                     "Access denied for role "
@@ -112,12 +275,20 @@ public class AuthService {
     // NEW: Check centralized permission
     public boolean hasPermission(Permission permission) {
 
-        if (currentUser == null) {
+        if (currentUser == null || permission == null) {
             return false;
         }
 
+        User user = validateActiveSession();
+
+        if (user.isMustChangePassword()) {
+
+            return permission
+                    == Permission.CHANGE_PASSWORD;
+        }
+
         return RolePermissionPolicy.hasPermission(
-                currentUser.getRole(),
+                user.getRole(),
                 permission
         );
     }
@@ -127,8 +298,30 @@ public class AuthService {
 
         User user = getCurrentUser();
 
-        if (!RolePermissionPolicy.hasPermission(
-                user.getRole(), permission)) {
+        if (user.isMustChangePassword()
+                && permission != Permission.CHANGE_PASSWORD) {
+
+            auditUser(
+                    user,
+                    AuditAction.ACCESS_DENIED,
+                    AuditOutcome.DENIED,
+                    "permission=" + (permission == null ? "NONE" : permission.name())
+                            + ";reason=PASSWORD_CHANGE_REQUIRED"
+            );
+
+            throw new ValidationException(
+                    "You must change your temporary password first."
+            );
+        }
+
+        if (!hasPermission(permission)) {
+
+            auditUser(
+                    user,
+                    AuditAction.ACCESS_DENIED,
+                    AuditOutcome.DENIED,
+                    "permission=" + (permission == null ? "NONE" : permission.name())
+            );
 
             throw new ValidationException(
                     "Access denied for role "
@@ -214,6 +407,73 @@ public class AuthService {
         }
 
         // End current session after successful password change
+        auditUser(
+                freshUser,
+                AuditAction.PASSWORD_CHANGED,
+                AuditOutcome.SUCCESS
+        );
+
         logout();
+    }
+
+    private void auditLogin(
+            User user,
+            String username,
+            AuditAction action,
+            AuditOutcome outcome) {
+
+        try {
+
+            auditService.recordLogin(
+                    user == null ? 1 : user.getBranchId(),
+                    user == null ? null : user.getUserId(),
+                    username,
+                    action,
+                    outcome
+            );
+
+        } catch (RuntimeException e) {
+
+            System.err.println(
+                    "[SECURITY WARNING] Login audit recording failed."
+            );
+        }
+    }
+
+    private void auditUser(
+            User user,
+            AuditAction action,
+            AuditOutcome outcome) {
+
+        auditUser(user, action, outcome, null);
+    }
+
+    private void auditUser(
+            User user,
+            AuditAction action,
+            AuditOutcome outcome,
+            String details) {
+
+        if (user == null) {
+            return;
+        }
+
+        try {
+
+            auditService.record(
+                    user,
+                    action,
+                    "USER",
+                    String.valueOf(user.getUserId()),
+                    outcome,
+                    details
+            );
+
+        } catch (RuntimeException e) {
+
+            System.err.println(
+                    "[SECURITY WARNING] Audit recording failed."
+            );
+        }
     }
 }

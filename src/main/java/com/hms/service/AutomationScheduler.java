@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -55,20 +56,32 @@ public class AutomationScheduler {
         }
     }
 
-    public void runDatabaseBackup() {
+    public boolean runDatabaseBackup() {
+        Path backupFile = null;
         try {
             Path backupDir = Paths.get("backups");
             Files.createDirectories(backupDir);
+            setRestrictivePermissions(backupDir, "rwx------");
             String stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS"));
-            Path backupFile = backupDir.resolve("hms_backup_" + stamp + ".sql");
+            backupFile = backupDir.resolve("hms_backup_" + stamp + ".sql");
 
             String jdbcUrl = DatabaseConfig.getProperty("db.url");
             String username = DatabaseConfig.getProperty("db.username");
             String password = DatabaseConfig.getProperty("db.password");
 
+            if (jdbcUrl == null || !jdbcUrl.startsWith("jdbc:postgresql://")
+                    || username == null || username.isBlank()) {
+                logger.warn("Database backup aborted: invalid database configuration.");
+                return false;
+            }
+
             // Extract host, port, and dbname from jdbc:postgresql://host:port/dbname
             String stripped = jdbcUrl.replace("jdbc:postgresql://", "");
             String[] hostAndDb = stripped.split("/");
+            if (hostAndDb.length < 2) {
+                logger.warn("Database backup aborted: invalid JDBC URL format.");
+                return false;
+            }
             String dbName = hostAndDb[1].split("\\?")[0];
             String[] hostPort = hostAndDb[0].split(":");
             String host = hostPort[0];
@@ -77,7 +90,9 @@ public class AutomationScheduler {
             ProcessBuilder pb = new ProcessBuilder(
                     "pg_dump", "--no-password", "-h", host, "-p", port, "-U", username, "-F", "p", "-f", backupFile.toString(), dbName
             );
-            pb.environment().put("PGPASSWORD", password);
+            if (password != null) {
+                pb.environment().put("PGPASSWORD", password);
+            }
             pb.redirectError(ProcessBuilder.Redirect.INHERIT);
             Process process = pb.start();
             if (!process.waitFor(5, TimeUnit.MINUTES)) {
@@ -85,20 +100,47 @@ public class AutomationScheduler {
                 process.waitFor();
                 Files.deleteIfExists(backupFile);
                 logger.warn("Backup timed out.");
-                return;
+                return false;
             }
             int exitCode = process.waitFor();
-            if (exitCode == 0) {
+            if (exitCode == 0 && Files.isRegularFile(backupFile) && Files.size(backupFile) > 0) {
+                setRestrictivePermissions(backupFile, "rw-------");
                 logger.info("Automated PostgreSQL backup saved to {}", backupFile);
+                return true;
             } else {
                 Files.deleteIfExists(backupFile);
-                logger.warn("pg_dump exited with code {} (ensure PostgreSQL bin tools are in PATH).", exitCode);
+                logger.warn("pg_dump failed (exitCode={}, ensure PostgreSQL bin tools are in PATH).", exitCode);
+                return false;
             }
         } catch (IOException e) {
+            cleanupFailedBackup(backupFile);
             logger.warn("Automated backup failed: {}", e.getMessage());
+            return false;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            cleanupFailedBackup(backupFile);
             logger.warn("Backup interrupted.");
+            return false;
+        }
+    }
+
+    private void setRestrictivePermissions(Path path, String posixMode) {
+        try {
+            if (Files.getFileStore(path).supportsFileAttributeView("posix")) {
+                Files.setPosixFilePermissions(path, PosixFilePermissions.fromString(posixMode));
+            }
+        } catch (IOException | UnsupportedOperationException ignored) {
+            // Best-effort on filesystems without POSIX view
+        }
+    }
+
+    private void cleanupFailedBackup(Path backupFile) {
+        if (backupFile != null) {
+            try {
+                Files.deleteIfExists(backupFile);
+            } catch (IOException ignored) {
+                // Ignore cleanup failure
+            }
         }
     }
 

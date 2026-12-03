@@ -9,6 +9,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.OffsetDateTime;
 import java.util.Optional;
 
 public class UserRepository {
@@ -18,7 +19,9 @@ public class UserRepository {
 
         String sql = """
                 SELECT user_id, branch_id, username,
-                       password_hash, full_name, role, is_active
+                       password_hash, full_name, role,
+                       is_active, must_change_password,
+                       updated_at
                 FROM users
                 WHERE username = ? AND is_active = TRUE
                 """;
@@ -53,7 +56,10 @@ public class UserRepository {
 
         String sql = """
                 UPDATE users
-                SET password_hash = ?
+                SET password_hash = ?,
+                    must_change_password = FALSE,
+                    password_changed_at = CURRENT_TIMESTAMP,
+                    updated_at = CURRENT_TIMESTAMP
                 WHERE user_id = ?
                   AND branch_id = ?
                   AND password_hash = ?
@@ -88,7 +94,80 @@ public class UserRepository {
         u.setFullName(rs.getString("full_name"));
         u.setRole(Role.valueOf(rs.getString("role")));
         u.setActive(rs.getBoolean("is_active"));
+        u.setMustChangePassword(
+                rs.getBoolean("must_change_password")
+        );
+        u.setUpdatedAt(
+                rs.getObject("updated_at", OffsetDateTime.class)
+        );
 
         return u;
+    }
+
+    public boolean recordLastLogin(
+            int branchId,
+            int userId,
+            String expectedPasswordHash) {
+
+        String sql = """
+                UPDATE users
+                SET last_login_at = CURRENT_TIMESTAMP
+                WHERE branch_id = ?
+                  AND user_id = ?
+                  AND password_hash = ?
+                  AND is_active = TRUE
+                """;
+
+        try (Connection conn = DatabaseConfig.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+
+            ps.setInt(1, branchId);
+            ps.setInt(2, userId);
+            ps.setString(3, expectedPasswordHash);
+
+            return ps.executeUpdate() == 1;
+
+        } catch (SQLException e) {
+
+            throw new DatabaseException(
+                    "Failed to record employee login.", e);
+        }
+    }
+
+    public Optional<OffsetDateTime> recordLastLoginAndReturnUpdatedAt(
+            int branchId,
+            int userId,
+            String expectedPasswordHash) {
+
+        String sql = """
+                UPDATE users
+                SET last_login_at = CURRENT_TIMESTAMP
+                WHERE branch_id = ?
+                  AND user_id = ?
+                  AND password_hash = ?
+                  AND is_active = TRUE
+                RETURNING updated_at
+                """;
+
+        try (Connection conn = DatabaseConfig.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+
+            ps.setInt(1, branchId);
+            ps.setInt(2, userId);
+            ps.setString(3, expectedPasswordHash);
+
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return Optional.ofNullable(
+                            rs.getObject("updated_at", OffsetDateTime.class));
+                }
+                return Optional.empty();
+            }
+
+        } catch (SQLException e) {
+
+            throw new DatabaseException(
+                    "Failed to record employee login.", e);
+        }
     }
 }
