@@ -98,7 +98,27 @@ public enum MenuAction {
 
     PHARMACY_MANAGEMENT(
         23, "Pharmacy & Inventory Management",
-        Permission.VIEW_PHARMACY_CATALOG);
+        Permission.VIEW_PHARMACY_CATALOG),
+
+    IPD_MANAGEMENT(
+        24, "IPD, Ward & Bed Management",
+        Permission.VIEW_INPATIENT),
+
+    CLINICAL_RECORDS(
+        25, "Clinical Records & Prescriptions",
+        Permission.VIEW_CLINICAL_RECORDS),
+
+    LABORATORY_MANAGEMENT(
+        26, "Laboratory & Diagnostic Management",
+        Permission.VIEW_LAB_OPERATIONS),
+
+    OWNER_DASHBOARD(
+        27, "Hospital Owner Dashboard & Analytics",
+        Permission.VIEW_EXECUTIVE_DASHBOARD),
+
+    EXPENSE_BUDGET_MANAGEMENT(
+        28, "Expense & Budget Management",
+        Permission.CREATE_EXPENSE);
 
     private final int option;
     private final String label;

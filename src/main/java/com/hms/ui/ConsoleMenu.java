@@ -51,6 +51,10 @@ public class ConsoleMenu {
     private final PharmacyCatalogRepository pharmacyCatalogRepository = new PharmacyCatalogRepository();
     private final ProcurementRepository procurementRepository = new ProcurementRepository();
     private final PharmacyInventoryRepository pharmacyInventoryRepository = new PharmacyInventoryRepository();
+    private final WardRoomBedRepository wardRoomBedRepository = new WardRoomBedRepository();
+    private final ClinicalEmrRepository clinicalEmrRepository = new ClinicalEmrRepository();
+    private final PrescriptionRepository prescriptionRepository = new PrescriptionRepository();
+    private final LaboratoryRepository laboratoryRepository = new LaboratoryRepository();
     private final OutstandingPaymentService outstandingPaymentService = new OutstandingPaymentService();
 
     private final AuthService authService = new AuthService(userRepository);
@@ -64,6 +68,12 @@ public class ConsoleMenu {
             new ProcurementService(procurementRepository, authService, auditRepository);
     private final PharmacyInventoryService pharmacyInventoryService =
             new PharmacyInventoryService(pharmacyInventoryRepository, authService, auditRepository);
+    private final WardRoomBedService wardRoomBedService =
+            new WardRoomBedService(wardRoomBedRepository, authService, auditRepository);
+    private final ClinicalEmrService clinicalEmrService =
+            new ClinicalEmrService(clinicalEmrRepository, authService, auditRepository);
+    private final LaboratoryService laboratoryService =
+            new LaboratoryService(laboratoryRepository, authService, auditRepository);
     private final PatientService patientService =
             new PatientService(patientRepository, authService, auditService);
     private final DepartmentService departmentService =
@@ -79,7 +89,14 @@ public class ConsoleMenu {
     private final AppointmentService appointmentService = new AppointmentService(appointmentRepository,
             doctorRepository, doctorScheduleService);
     private final BillingService billingService = new BillingService();
-    private final IpdService ipdService = new IpdService(ipdRepository, billingService);
+    private final PrescriptionService prescriptionService =
+            new PrescriptionService(prescriptionRepository, billingService, authService, auditRepository);
+    private final IpdService ipdService = new IpdService(ipdRepository, billingService, authService, auditRepository);
+    private final ExpenseBudgetRepository expenseBudgetRepository = new ExpenseBudgetRepository();
+    private final ExpenseBudgetService expenseBudgetService =
+            new ExpenseBudgetService(expenseBudgetRepository, authService, auditRepository);
+    private final BusinessAnalyticsService businessAnalyticsService =
+            new BusinessAnalyticsService(new BusinessAnalyticsRepository(), authService, auditRepository);
     private final AutomationScheduler scheduler = new AutomationScheduler();
 
     private static class CancelOperationException extends RuntimeException {
@@ -271,6 +288,16 @@ public class ConsoleMenu {
                 case "22" -> handleFinancialApprovalsMenu(user);
 
                 case "23" -> handlePharmacyManagementMenu(user);
+
+                case "24" -> handleIpdManagementMenu(user);
+
+                case "25" -> handleClinicalRecordsMenu(user);
+
+                case "26" -> handleLaboratoryMenu(user);
+
+                case "27" -> handleOwnerDashboardMenu(user);
+
+                case "28" -> handleExpenseBudgetMenu(user);
 
                 default -> printWarning(
                         "Invalid menu option."
@@ -3297,5 +3324,1070 @@ public class ConsoleMenu {
                 user.getBranchId(), patient.getPatientId(), items, paid, mode, ref, user.getUserId(), rxConfirmed);
         Path pdf = PdfReceiptGenerator.generateInvoicePdf(inv, patient, user.getFullName());
         printInvoiceSummary(inv, pdf, null);
+    }
+
+    private void handleIpdManagementMenu(User user) {
+        authService.requirePermission(Permission.VIEW_INPATIENT);
+        while (true) {
+            try {
+                System.out.println("\n" + "=".repeat(64));
+                System.out.println("  IPD, WARD & BED MANAGEMENT");
+                System.out.println("=".repeat(64));
+                System.out.println("  [1]  View Hospital Bed Availability");
+                System.out.println("  [2]  Manage Wards");
+                System.out.println("  [3]  Manage Rooms");
+                System.out.println("  [4]  Manage Beds");
+                System.out.println("  [5]  Reserve Bed");
+                System.out.println("  [6]  Admit Patient");
+                System.out.println("  [7]  View Active Admissions");
+                System.out.println("  [8]  Search Admission");
+                System.out.println("  [9]  View Inpatient Profile & Bed History");
+                System.out.println("  [10] Transfer Patient");
+                System.out.println("  [11] Record Inpatient Services / Pharmacy");
+                System.out.println("  [12] Record Advance Payment");
+                System.out.println("  [13] View Admission Financial Summary");
+                System.out.println("  [14] Request Patient Discharge");
+                System.out.println("  [15] Authorize Clinical Discharge (Doctor/Admin)");
+                System.out.println("  [16] Finalize Inpatient Billing");
+                System.out.println("  [17] Complete Administrative Discharge");
+                System.out.println("  [18] Print Administrative Discharge Document");
+                System.out.println("  [19] View Ward Occupancy Dashboard");
+                System.out.println("  [20] View IPD Financial & Operational Reports");
+                System.out.println("  [0]  Back to Main Menu");
+                System.out.println("-".repeat(64));
+                System.out.print("Select Option: ");
+                if (!scanner.hasNextLine()) return;
+                String choice = scanner.nextLine().trim();
+
+                switch (choice) {
+                    case "1" -> {
+                        wardRoomBedService.releaseExpiredReservations();
+                        List<Bed> beds = wardRoomBedService.getBeds(false);
+                        for (Bed b : beds) {
+                            System.out.printf("  Bed #%d | %s - %s | Rate: INR %s | Status: %s | Active: %s%n",
+                                    b.getBedId(), b.getWardName(), b.getBedNumber(), b.getDailyRate(),
+                                    b.getStatus(), b.isActive());
+                        }
+                    }
+                    case "2" -> handleManageWardsSubmenu();
+                    case "3" -> handleManageRoomsSubmenu();
+                    case "4" -> handleManageBedsSubmenu();
+                    case "5" -> {
+                        int bedId = promptInt("Bed ID to Reserve: ", 1, Integer.MAX_VALUE);
+                        String uhid = promptNonEmptyString("Patient UHID: ");
+                        Patient pt = patientRepository.findByUhid(uhid)
+                                .orElseThrow(() -> new ResourceNotFoundException("Patient not found."));
+                        int hours = promptInt("Reservation Validity (hours, 1-168): ", 1, 168);
+                        System.out.print("Notes (optional): ");
+                        BedReservation res = wardRoomBedService.reserveBed(bedId, pt.getPatientId(), hours, scanner.nextLine().trim());
+                        printSuccess("Bed #" + bedId + " reserved (#" + res.getReservationId() + ") until " + res.getExpiresAt());
+                    }
+                    case "6" -> handleAdmitPatientAdvancedUi();
+                    case "7" -> {
+                        List<IpdAdmission> list = ipdService.getActiveAdmissions();
+                        if (list.isEmpty()) printInfo("No active admissions.");
+                        for (IpdAdmission a : list) printAdmissionSummary(a);
+                    }
+                    case "8" -> {
+                        System.out.print("Search Keyword (Admission No / UHID / Patient Name): ");
+                        List<IpdAdmission> list = ipdService.searchAdmissions(scanner.nextLine().trim());
+                        if (list.isEmpty()) printInfo("No matching admissions found.");
+                        for (IpdAdmission a : list) printAdmissionSummary(a);
+                    }
+                    case "9" -> {
+                        int admId = promptInt("Admission ID: ", 1, Integer.MAX_VALUE);
+                        IpdAdmission adm = ipdService.findAdmissionById(admId)
+                                .orElseThrow(() -> new ResourceNotFoundException("Admission not found."));
+                        printAdmissionSummary(adm);
+                        System.out.println("Bed Occupancy History:");
+                        for (BedOccupancyRecord rec : ipdService.getOccupancyHistory(admId)) {
+                            System.out.printf("  Bed #%d | Rate INR %s | %s -> %s | %s%n",
+                                    rec.getBedId(), rec.getDailyRateSnapshot(), rec.getStartedAt(),
+                                    rec.getEndedAt() != null ? rec.getEndedAt() : "CURRENT", rec.getTransferReason());
+                        }
+                    }
+                    case "10" -> {
+                        int admId = promptInt("Admission ID to Transfer: ", 1, Integer.MAX_VALUE);
+                        int destBedId = promptInt("Destination Bed ID: ", 1, Integer.MAX_VALUE);
+                        System.out.print("New Treating Doctor ID (Enter to keep current): ");
+                        String docRaw = scanner.nextLine().trim();
+                        Integer newDoc = docRaw.isEmpty() ? null : Integer.parseInt(docRaw);
+                        String reason = promptNonEmptyString("Transfer Reason: ");
+                        IpdAdmission moved = ipdService.transferPatient(admId, destBedId, newDoc, reason);
+                        printSuccess("Admission #" + moved.getAdmissionId() + " transferred to Bed #" + moved.getBedId());
+                    }
+                    case "11" -> handleRecordIpdChargeUi();
+                    case "12" -> {
+                        int admId = promptInt("Admission ID: ", 1, Integer.MAX_VALUE);
+                        BigDecimal amt = promptBigDecimal("Advance Amount (INR): ", new BigDecimal("0.01"));
+                        PaymentMode mode = promptPaymentMode();
+                        String ref = mode == PaymentMode.UPI ? promptNonEmptyString("UPI Reference: ") : null;
+                        IpdAdvance adv = new IpdAdvance();
+                        adv.setAdmissionId(admId);
+                        adv.setAmount(amt);
+                        adv.setPaymentMode(mode);
+                        adv.setReferenceNo(ref);
+                        IpdAdvance saved = ipdService.collectAdvance(adv);
+                        printSuccess("Advance collected: " + saved.getReceiptNo() + " (INR " + saved.getAmount() + ")");
+                    }
+                    case "13" -> {
+                        int admId = promptInt("Admission ID: ", 1, Integer.MAX_VALUE);
+                        IpdFinancialSummary f = ipdService.getAdmissionFinancialSummary(admId);
+                        System.out.println("\n--- IPD FINANCIAL SUMMARY (" + f.admissionNo() + ") ---");
+                        System.out.println("Accommodation : INR " + f.accommodationCharges());
+                        System.out.println("Doctor Visits : INR " + f.doctorVisitCharges());
+                        System.out.println("Nursing       : INR " + f.nursingCharges());
+                        System.out.println("Procedures    : INR " + f.procedureCharges());
+                        System.out.println("Lab/Diagnostic: INR " + f.labDiagnosticCharges());
+                        System.out.println("Pharmacy      : INR " + f.pharmacyCharges());
+                        System.out.println("Other Charges : INR " + f.otherCharges());
+                        System.out.println("Gross Charges : INR " + f.grossCharges());
+                        System.out.println("Discounts/CN  : INR " + f.approvedDiscounts().add(f.creditNotes()));
+                        System.out.println("Net Charges   : INR " + f.netCharges());
+                        System.out.println("Advances Held : INR " + f.unallocatedAdvances() + " (Total Collected: INR " + f.advancePaymentsCollected() + ")");
+                        System.out.println("Verified Paid : INR " + f.otherVerifiedPayments());
+                        System.out.println("Outstanding   : INR " + f.outstandingBalance() + " | Excess Advance: INR " + f.excessAdvanceAmount());
+                    }
+                    case "14" -> {
+                        int admId = promptInt("Admission ID: ", 1, Integer.MAX_VALUE);
+                        IpdAdmission adm = ipdService.requestDischarge(admId);
+                        printSuccess("Admission #" + adm.getAdmissionId() + " marked " + adm.getStatus());
+                    }
+                    case "15" -> {
+                        int admId = promptInt("Admission ID for Clinical Discharge Authorization: ", 1, Integer.MAX_VALUE);
+                        IpdAdmission adm = ipdService.authorizeClinicalDischarge(admId);
+                        printSuccess("Clinical discharge AUTHORIZED for Admission #" + adm.getAdmissionId());
+                    }
+                    case "16" -> {
+                        int admId = promptInt("Admission ID to Finalize Billing: ", 1, Integer.MAX_VALUE);
+                        BigDecimal payNow = promptBigDecimal("Additional Payment Now (INR, 0 if covered by advances/later): ", BigDecimal.ZERO);
+                        PaymentMode mode = payNow.signum() > 0 ? promptPaymentMode() : null;
+                        String ref = mode == PaymentMode.UPI ? promptNonEmptyString("UPI Reference: ") : null;
+                        Invoice inv = ipdService.finalizeIpdBilling(admId, payNow, mode, ref);
+                        printSuccess("Final IPD Invoice created: " + inv.getInvoiceNo() + " | Total: INR " + inv.getTotalAmount() + " | Paid: INR " + inv.getPaidAmount());
+                    }
+                    case "17" -> {
+                        int admId = promptInt("Admission ID for Administrative Discharge: ", 1, Integer.MAX_VALUE);
+                        IpdAdmission adm = ipdService.completeAdminDischarge(admId);
+                        printSuccess("Patient DISCHARGED (Admission #" + adm.getAdmissionId() + "). Bed released.");
+                    }
+                    case "18" -> {
+                        int admId = promptInt("Admission ID: ", 1, Integer.MAX_VALUE);
+                        IpdAdmission adm = ipdService.findAdmissionById(admId)
+                                .orElseThrow(() -> new ResourceNotFoundException("Admission not found."));
+                        Patient pt = patientRepository.findById(adm.getPatientId())
+                                .orElseThrow(() -> new ResourceNotFoundException("Patient not found."));
+                        String docNo = "DIS-" + adm.getAdmissionId() + "-" + System.currentTimeMillis();
+                        Path pdf = PdfReceiptGenerator.generateDischargeDocumentPdf(
+                                adm, pt, "Doctor #" + adm.getDoctorId(),
+                                ipdService.getOccupancyHistory(admId), docNo, user.getFullName());
+                        ipdService.recordDischargeDocument(admId, docNo, pdf.toString());
+                        printSuccess("Administrative Discharge Document PDF generated: " + pdf);
+                    }
+                    case "19" -> {
+                        IpdDashboardSummary d = ipdService.getDashboardSummary();
+                        System.out.println("\n--- IPD OPERATIONAL DASHBOARD ---");
+                        System.out.println("Operational Beds : " + d.totalOperationalBeds() + " (Avail: " + d.availableBeds()
+                                + ", Occ: " + d.occupiedBeds() + ", Res: " + d.reservedBeds()
+                                + ", Clean: " + d.cleaningBeds() + ", Maint/OOS: " + d.maintenanceBeds() + ")");
+                        System.out.println("Current Inpatients: " + d.currentInpatients() + " | Pending Discharge: " + d.pendingDischarges());
+                        System.out.println("Today -> Adm: " + d.admissionsToday() + " | Dis: " + d.dischargesToday() + " | Trf: " + d.transfersToday());
+                        System.out.println("Ward Occupancy    : " + d.wardOccupancySummary());
+                    }
+                    case "20" -> {
+                        IpdAnalyticsReport r = ipdService.getAnalyticsReport(null, null);
+                        System.out.println("\n--- IPD ANALYTICS & FINANCIAL REPORT ---");
+                        System.out.println("Bed Occupancy Rate : " + r.bedOccupancyRatePercent() + "% (" + r.occupiedBeds() + "/" + r.operationalBeds() + ")");
+                        System.out.println("Admissions / Disch : " + r.admissionsCount() + " / " + r.dischargesCount());
+                        System.out.println("Avg Length of Stay : " + r.averageLengthOfStayDays() + " days");
+                        System.out.println("Bed Turnover Rate  : " + r.bedTurnoverRate());
+                        System.out.println("Accommodation Rev  : INR " + r.accommodationRevenue());
+                        System.out.println("IPD Billed / Paid  : INR " + r.ipdBilledAmount() + " / INR " + r.ipdCollectedAmount());
+                        System.out.println("IPD Outstanding    : INR " + r.ipdOutstandingBalance());
+                    }
+                    case "0" -> {
+                        return;
+                    }
+                    default -> printWarning("Invalid option.");
+                }
+            } catch (CancelOperationException ce) {
+                printInfo("Operation cancelled.");
+            } catch (ValidationException | ResourceNotFoundException ve) {
+                printWarning(ve.getMessage());
+            } catch (NumberFormatException nfe) {
+                printWarning("Invalid numeric input.");
+            } catch (HmsException he) {
+                printError("IPD Error: " + he.getMessage());
+            }
+        }
+    }
+
+    private void handleManageWardsSubmenu() {
+        List<Ward> wards = wardRoomBedService.getWards(true);
+        for (Ward w : wards) {
+            System.out.printf("  [%d] %s | %s (%s) | Active: %s%n",
+                    w.getWardId(), w.getWardCode(), w.getWardName(), w.getWardCategory(), w.isActive());
+        }
+        System.out.print("Create new ward? (yes/no): ");
+        if ("yes".equalsIgnoreCase(scanner.nextLine().trim())) {
+            Ward w = new Ward();
+            w.setWardCode(promptNonEmptyString("Ward Code: "));
+            w.setWardName(promptNonEmptyString("Ward Name: "));
+            w.setWardCategory(promptNonEmptyString("Ward Category (e.g., GENERAL, ICU, NICU, PRIVATE): "));
+            System.out.print("Description: ");
+            w.setDescription(scanner.nextLine().trim());
+            Ward saved = wardRoomBedService.createWard(w);
+            printSuccess("Ward created: " + saved.getWardCode() + " [#" + saved.getWardId() + "]");
+        }
+    }
+
+    private void handleManageRoomsSubmenu() {
+        List<Room> rooms = wardRoomBedService.getRoomsByWard(null);
+        for (Room r : rooms) {
+            System.out.printf("  [%d] Ward:%d | Room:%s (%s) | Cap:%d | Std Charge: INR %s%n",
+                    r.getRoomId(), r.getWardId(), r.getRoomNumber(), r.getRoomCategory(), r.getCapacity(), r.getStandardCharge());
+        }
+        System.out.print("Create new room? (yes/no): ");
+        if ("yes".equalsIgnoreCase(scanner.nextLine().trim())) {
+            Room r = new Room();
+            r.setWardId(promptInt("Ward ID: ", 1, Integer.MAX_VALUE));
+            r.setRoomNumber(promptNonEmptyString("Room Number: "));
+            r.setRoomCategory(promptNonEmptyString("Room Category: "));
+            r.setCapacity(promptInt("Capacity: ", 1, 100));
+            r.setStandardCharge(promptBigDecimal("Standard Charge (INR): ", BigDecimal.ZERO));
+            Room saved = wardRoomBedService.createRoom(r);
+            printSuccess("Room created: " + saved.getRoomNumber() + " [#" + saved.getRoomId() + "]");
+        }
+    }
+
+    private void handleManageBedsSubmenu() {
+        System.out.println("  [1] Register New Bed  [2] Update Bed Rate / Status / Cleaning Complete");
+        String op = scanner.nextLine().trim();
+        if ("1".equals(op)) {
+            Bed b = new Bed();
+            b.setWardId(promptInt("Ward ID: ", 1, Integer.MAX_VALUE));
+            b.setRoomId(promptInt("Room ID: ", 1, Integer.MAX_VALUE));
+            b.setBedNumber(promptNonEmptyString("Bed Number: "));
+            b.setBedCategory(promptNonEmptyString("Bed Category: "));
+            b.setDailyRate(promptBigDecimal("Daily Rate (INR): ", BigDecimal.ZERO));
+            Bed saved = wardRoomBedService.registerBed(b);
+            printSuccess("Bed registered: " + saved.getBedNumber() + " [#" + saved.getBedId() + "]");
+        } else if ("2".equals(op)) {
+            int bedId = promptInt("Bed ID: ", 1, Integer.MAX_VALUE);
+            System.out.print("New Daily Rate (Enter to keep current): ");
+            String rRaw = scanner.nextLine().trim();
+            BigDecimal rate = rRaw.isEmpty() ? null : new BigDecimal(rRaw);
+            String stRaw = promptNonEmptyString("New Status (AVAILABLE / CLEANING / MAINTENANCE / OUT_OF_SERVICE): ");
+            BedStatus st = BedStatus.valueOf(stRaw.toUpperCase());
+            boolean cleanOk = st == BedStatus.AVAILABLE && "yes".equalsIgnoreCase(promptNonEmptyString("Confirm cleaning/sanitization completed? (yes/no): "));
+            Bed updated = wardRoomBedService.updateBedOperationalState(bedId, rate, st, null, cleanOk);
+            printSuccess("Bed #" + updated.getBedId() + " updated -> " + updated.getStatus() + " (INR " + updated.getDailyRate() + ")");
+        }
+    }
+
+    private void handleAdmitPatientAdvancedUi() {
+        String uhid = promptNonEmptyString("Patient UHID: ");
+        Patient pt = patientRepository.findByUhid(uhid)
+                .orElseThrow(() -> new ResourceNotFoundException("Patient not found."));
+        int docId = promptInt("Admitting Doctor ID: ", 1, Integer.MAX_VALUE);
+        int bedId = promptInt("Bed ID: ", 1, Integer.MAX_VALUE);
+        String type = promptNonEmptyString("Admission Type (PLANNED / EMERGENCY / OBSERVATION / INTERNAL_TRANSFER): ");
+        String reason = promptNonEmptyString("Admission Reason: ");
+        System.out.print("Emergency Contact: ");
+        String ec = scanner.nextLine().trim();
+        IpdAdmission req = new IpdAdmission();
+        req.setPatientId(pt.getPatientId());
+        req.setDoctorId(docId);
+        req.setBedId(bedId);
+        req.setAdmissionType(type.toUpperCase());
+        req.setAdmissionReason(reason);
+        req.setEmergencyContact(ec);
+        req.setEmergencyExceptionFlag("EMERGENCY".equalsIgnoreCase(type));
+        IpdAdmission saved = ipdService.admitPatientAdvanced(req);
+        printSuccess("Patient admitted: " + saved.getAdmissionNo() + " [#" + saved.getAdmissionId() + "]");
+    }
+
+    private void handleRecordIpdChargeUi() {
+        int admId = promptInt("Admission ID: ", 1, Integer.MAX_VALUE);
+        String cat = promptNonEmptyString("Category (NURSING / DOCTOR_VISIT / DIAGNOSTIC / LAB / PROCEDURE / CONSUMABLE / PHARMACY / OTHER): ").toUpperCase();
+        IpdCharge ch = new IpdCharge();
+        ch.setAdmissionId(admId);
+        ch.setChargeCategory(cat);
+        boolean rxOk = false;
+        if ("PHARMACY".equals(cat)) {
+            ch.setMedicineId(promptInt("Medicine ID: ", 1, Integer.MAX_VALUE));
+            ch.setQuantity(promptInt("Quantity: ", 1, 1000));
+            System.out.print("Confirm clinical prescription if Rx-required? (yes/no): ");
+            rxOk = "yes".equalsIgnoreCase(scanner.nextLine().trim());
+        } else {
+            System.out.print("Hospital Service ID (Enter for manual authorized charge): ");
+            String sRaw = scanner.nextLine().trim();
+            if (!sRaw.isEmpty()) {
+                ch.setServiceId(Integer.parseInt(sRaw));
+            } else {
+                ch.setDescription(promptNonEmptyString("Charge Description: "));
+                ch.setUnitPrice(promptBigDecimal("Unit Price (INR): ", BigDecimal.ZERO));
+            }
+            ch.setQuantity(promptInt("Quantity: ", 1, 1000));
+        }
+        System.out.print("Idempotency Key (optional, prevents duplicate posting): ");
+        ch.setIdempotencyKey(scanner.nextLine().trim());
+        IpdCharge saved = ipdService.postIpdCharge(ch, rxOk);
+        printSuccess("IPD Charge #" + saved.getChargeId() + " posted: INR " + saved.getLineTotal());
+    }
+
+    private void printAdmissionSummary(IpdAdmission a) {
+        System.out.printf("  #%d [%s] | Patient:%d | Doc:%d | Bed:%d | Type:%s | Status:%s | Rate: INR %s%n",
+                a.getAdmissionId(), a.getAdmissionNo(), a.getPatientId(), a.getDoctorId(),
+                a.getBedId(), a.getAdmissionType(), a.getStatus(), a.getRateSnapshot());
+    }
+
+    private void handleClinicalRecordsMenu(User user) {
+        authService.requirePermission(Permission.VIEW_CLINICAL_RECORDS);
+        while (true) {
+            try {
+                System.out.println("\n" + "=".repeat(64));
+                System.out.println("  CLINICAL RECORDS & PRESCRIPTIONS");
+                System.out.println("=".repeat(64));
+                System.out.println("  [1]  View Assigned Patients / Active Queue");
+                System.out.println("  [2]  Open Clinical Encounter");
+                System.out.println("  [3]  View Patient Clinical History");
+                System.out.println("  [4]  Record Vital Signs");
+                System.out.println("  [5]  Manage Allergy Records");
+                System.out.println("  [6]  Create Clinical Notes (Draft)");
+                System.out.println("  [7]  Finalize / Sign Clinical Notes");
+                System.out.println("  [8]  Amend Signed Clinical Notes");
+                System.out.println("  [9]  Create Prescription (Draft)");
+                System.out.println("  [10] Finalize Prescription");
+                System.out.println("  [11] View / Dispense Prescription");
+                System.out.println("  [12] Print Prescription PDF");
+                System.out.println("  [13] Order Laboratory Tests");
+                System.out.println("  [14] View Laboratory Results");
+                System.out.println("  [15] Create Medical Discharge Summary");
+                System.out.println("  [16] Finalize Medical Discharge Summary");
+                System.out.println("  [17] View / Upload Clinical Documents");
+                System.out.println("  [0]  Back to Main Menu");
+                System.out.println("-".repeat(64));
+                System.out.print("Select Option: ");
+                if (!scanner.hasNextLine()) return;
+                String choice = scanner.nextLine().trim();
+
+                switch (choice) {
+                    case "1" -> {
+                        if (user.getRole() == Role.DOCTOR) handleDoctorDashboard(user);
+                        else {
+                            for (IpdAdmission a : ipdService.getActiveAdmissions()) printAdmissionSummary(a);
+                        }
+                    }
+                    case "2" -> {
+                        String uhid = promptNonEmptyString("Patient UHID: ");
+                        Patient pt = patientRepository.findByUhid(uhid)
+                                .orElseThrow(() -> new ResourceNotFoundException("Patient not found."));
+                        int docId = user.getRole() == Role.DOCTOR ? assignedDoctor(user)
+                                : promptInt("Treating Doctor ID: ", 1, Integer.MAX_VALUE);
+                        ClinicalEncounter enc = new ClinicalEncounter();
+                        enc.setPatientId(pt.getPatientId());
+                        enc.setDoctorId(docId);
+                        enc.setEncounterType(promptNonEmptyString("Encounter Type (OPD_CONSULTATION / IPD_CONSULTATION / FOLLOW_UP / EMERGENCY / SPECIALIST_REFERRAL): ").toUpperCase());
+                        ClinicalEncounter saved = clinicalEmrService.openEncounter(enc);
+                        printSuccess("Encounter opened: " + saved.getEncounterNo() + " [#" + saved.getEncounterId() + "]");
+                    }
+                    case "3" -> {
+                        String uhid = promptNonEmptyString("Patient UHID: ");
+                        Patient pt = patientRepository.findByUhid(uhid)
+                                .orElseThrow(() -> new ResourceNotFoundException("Patient not found."));
+                        List<PatientAllergy> allergies = clinicalEmrService.getAllergiesForPatient(pt.getPatientId());
+                        System.out.println("Allergies (" + (allergies.isEmpty() ? "NOT YET RECORDED" : allergies.size()) + "):");
+                        for (PatientAllergy a : allergies) {
+                            System.out.println("  [" + a.getRecordStatus() + "] " + a.getAllergen() + " | " + a.getSeverity());
+                        }
+                        System.out.println("Vitals:");
+                        for (VitalSign v : clinicalEmrService.getVitalsForPatient(pt.getPatientId())) {
+                            System.out.println("  " + v.getObservationType() + ": " + v.getMeasurementValue() + " " + v.getUnit());
+                        }
+                        System.out.println("Clinical Notes:");
+                        for (ClinicalNote n : clinicalEmrService.getNotesForPatient(pt.getPatientId())) {
+                            System.out.println("  Note #" + n.getNoteId() + " (v" + n.getVersionNo() + ", " + n.getStatus()
+                                    + ") | Dx: " + n.getRecordedDiagnosis());
+                        }
+                    }
+                    case "4" -> {
+                        String uhid = promptNonEmptyString("Patient UHID: ");
+                        Patient pt = patientRepository.findByUhid(uhid)
+                                .orElseThrow(() -> new ResourceNotFoundException("Patient not found."));
+                        VitalSign v = new VitalSign();
+                        v.setPatientId(pt.getPatientId());
+                        v.setObservationType(promptNonEmptyString("Type (BP / PULSE / RESP_RATE / TEMP / SPO2 / HEIGHT / WEIGHT): "));
+                        v.setMeasurementValue(promptNonEmptyString("Value: "));
+                        v.setUnit(promptNonEmptyString("Unit (mmHg / bpm / breaths/min / C / F / % / cm / kg): "));
+                        VitalSign saved = clinicalEmrService.recordVitalSign(v);
+                        printSuccess("Vital recorded (#" + saved.getVitalId() + ").");
+                    }
+                    case "5" -> {
+                        String uhid = promptNonEmptyString("Patient UHID: ");
+                        Patient pt = patientRepository.findByUhid(uhid)
+                                .orElseThrow(() -> new ResourceNotFoundException("Patient not found."));
+                        PatientAllergy al = new PatientAllergy();
+                        al.setPatientId(pt.getPatientId());
+                        al.setRecordStatus(promptNonEmptyString("Status (KNOWN_ALLERGY / NO_KNOWN_ALLERGIES): ").toUpperCase());
+                        if ("KNOWN_ALLERGY".equals(al.getRecordStatus())) {
+                            al.setAllergen(promptNonEmptyString("Allergen / Substance: "));
+                            al.setReactionDescription(promptNonEmptyString("Reaction: "));
+                            al.setSeverity(promptNonEmptyString("Severity (MILD / MODERATE / SEVERE): "));
+                        }
+                        PatientAllergy saved = clinicalEmrService.recordAllergy(al);
+                        printSuccess("Allergy record saved (#" + saved.getAllergyId() + ").");
+                    }
+                    case "6" -> {
+                        int encId = promptInt("Encounter ID: ", 1, Integer.MAX_VALUE);
+                        String uhid = promptNonEmptyString("Patient UHID: ");
+                        Patient pt = patientRepository.findByUhid(uhid)
+                                .orElseThrow(() -> new ResourceNotFoundException("Patient not found."));
+                        ClinicalNote n = new ClinicalNote();
+                        n.setEncounterId(encId);
+                        n.setPatientId(pt.getPatientId());
+                        n.setChiefComplaint(promptNonEmptyString("Chief Complaint: "));
+                        n.setAssessment(promptNonEmptyString("Clinician Assessment: "));
+                        n.setRecordedDiagnosis(promptNonEmptyString("Recorded Diagnosis: "));
+                        n.setTreatmentPlan(promptNonEmptyString("Treatment Plan: "));
+                        ClinicalNote saved = clinicalEmrService.createNoteDraft(n);
+                        printSuccess("Draft Clinical Note #" + saved.getNoteId() + " created.");
+                    }
+                    case "7" -> {
+                        int noteId = promptInt("Draft Note ID to Sign/Finalize: ", 1, Integer.MAX_VALUE);
+                        ClinicalNote signed = clinicalEmrService.finalizeNote(noteId);
+                        printSuccess("Clinical Note #" + signed.getNoteId() + " SIGNED.");
+                    }
+                    case "8" -> {
+                        int noteId = promptInt("Signed Note ID to Amend: ", 1, Integer.MAX_VALUE);
+                        String reason = promptNonEmptyString("Amendment Reason: ");
+                        ClinicalNote upd = new ClinicalNote();
+                        upd.setRecordedDiagnosis(promptNonEmptyString("Updated Recorded Diagnosis: "));
+                        upd.setTreatmentPlan(promptNonEmptyString("Updated Treatment Plan: "));
+                        ClinicalNote amended = clinicalEmrService.amendSignedNote(noteId, upd, reason);
+                        printSuccess("Amended Note #" + amended.getNoteId() + " (v" + amended.getVersionNo() + ") created.");
+                    }
+                    case "9" -> {
+                        String uhid = promptNonEmptyString("Patient UHID: ");
+                        Patient pt = patientRepository.findByUhid(uhid)
+                                .orElseThrow(() -> new ResourceNotFoundException("Patient not found."));
+                        Prescription rx = new Prescription();
+                        rx.setPatientId(pt.getPatientId());
+                        rx.setPrescribingDoctorId(user.getRole() == Role.DOCTOR ? assignedDoctor(user)
+                                : promptInt("Prescribing Doctor ID: ", 1, Integer.MAX_VALUE));
+                        while (true) {
+                            PrescriptionItem it = new PrescriptionItem();
+                            it.setMedicineId(promptInt("Medicine ID: ", 1, Integer.MAX_VALUE));
+                            it.setDosageInstructions(promptNonEmptyString("Dosage Instructions: "));
+                            it.setFrequency(promptNonEmptyString("Frequency: "));
+                            it.setDurationText(promptNonEmptyString("Duration: "));
+                            it.setPrescribedQty(promptInt("Prescribed Qty: ", 1, 1000));
+                            rx.getItems().add(it);
+                            System.out.print("Add another item? (yes/no): ");
+                            if (!"yes".equalsIgnoreCase(scanner.nextLine().trim())) break;
+                        }
+                        Prescription saved = prescriptionService.createDraft(rx);
+                        printSuccess("Draft Prescription created: " + saved.getPrescriptionNo() + " [#" + saved.getPrescriptionId() + "]");
+                    }
+                    case "10" -> {
+                        int rxId = promptInt("Draft Prescription ID to Finalize: ", 1, Integer.MAX_VALUE);
+                        Prescription fin = prescriptionService.finalizePrescription(rxId);
+                        printSuccess("Prescription " + fin.getPrescriptionNo() + " FINALIZED.");
+                    }
+                    case "11" -> {
+                        int rxId = promptInt("Prescription ID: ", 1, Integer.MAX_VALUE);
+                        Prescription rx = prescriptionService.getPrescription(rxId);
+                        System.out.println("Rx " + rx.getPrescriptionNo() + " | Status: " + rx.getStatus());
+                        for (PrescriptionItem it : rx.getItems()) {
+                            System.out.printf("  Item #%d | %s | Prescribed:%d Dispensed:%d Remaining:%d%n",
+                                    it.getRxItemId(), it.getMedicineNameSnapshot(),
+                                    it.getPrescribedQty(), it.getDispensedQty(), it.getRemainingQty());
+                        }
+                        if (authService.hasPermission(Permission.DISPENSE_PRESCRIPTION)
+                                && ("FINALIZED".equals(rx.getStatus()) || "PARTIALLY_DISPENSED".equals(rx.getStatus()))) {
+                            System.out.print("Dispense items from this Rx? (yes/no): ");
+                            if ("yes".equalsIgnoreCase(scanner.nextLine().trim())) {
+                                Map<Integer, Integer> map = new LinkedHashMap<>();
+                                for (PrescriptionItem it : rx.getItems()) {
+                                    if (it.getRemainingQty() > 0) {
+                                        int q = promptInt("Qty to dispense for " + it.getMedicineNameSnapshot()
+                                                + " (0-" + it.getRemainingQty() + "): ", 0, it.getRemainingQty());
+                                        if (q > 0) map.put(it.getRxItemId(), q);
+                                    }
+                                }
+                                BigDecimal paid = promptBigDecimal("Payment Received Now (INR, 0 for unpaid): ", BigDecimal.ZERO);
+                                PaymentMode mode = paid.signum() > 0 ? promptPaymentMode() : null;
+                                String ref = mode == PaymentMode.UPI ? promptNonEmptyString("UPI Reference: ") : null;
+                                Invoice inv = prescriptionService.dispensePrescription(rxId, map, paid, mode, ref);
+                                printSuccess("Dispensed via FEFO! Invoice: " + inv.getInvoiceNo());
+                            }
+                        }
+                    }
+                    case "12" -> {
+                        int rxId = promptInt("Prescription ID to Print: ", 1, Integer.MAX_VALUE);
+                        Prescription rx = prescriptionService.getPrescription(rxId);
+                        Patient pt = patientRepository.findById(rx.getPatientId())
+                                .orElseThrow(() -> new ResourceNotFoundException("Patient not found."));
+                        Path pdf = PdfReceiptGenerator.generatePrescriptionPdf(rx, pt, "Doctor #" + rx.getPrescribingDoctorId(), null);
+                        printSuccess("Prescription PDF generated: " + pdf);
+                    }
+                    case "13" -> {
+                        String uhid = promptNonEmptyString("Patient UHID: ");
+                        Patient pt = patientRepository.findByUhid(uhid)
+                                .orElseThrow(() -> new ResourceNotFoundException("Patient not found."));
+                        for (LabTest t : laboratoryService.getActiveTests()) {
+                            System.out.printf("  [%d] %s | %s | INR %s%n", t.getTestId(), t.getTestCode(), t.getTestName(), t.getPrice());
+                        }
+                        int testId = promptInt("Test ID to Order: ", 1, Integer.MAX_VALUE);
+                        LabOrder order = new LabOrder();
+                        order.setPatientId(pt.getPatientId());
+                        order.setOrderingDoctorId(user.getRole() == Role.DOCTOR ? assignedDoctor(user)
+                                : promptInt("Ordering Doctor ID: ", 1, Integer.MAX_VALUE));
+                        order.setPriority(promptNonEmptyString("Priority (ROUTINE / URGENT / STAT): ").toUpperCase());
+                        LabOrder saved = laboratoryService.createOrder(order, List.of(testId));
+                        printSuccess("Lab Order created: " + saved.getOrderNo() + " [#" + saved.getOrderId() + "]");
+                    }
+                    case "14" -> {
+                        int orderId = promptInt("Lab Order ID: ", 1, Integer.MAX_VALUE);
+                        for (LabResult r : laboratoryService.getResultsForOrder(orderId)) {
+                            System.out.printf("  Result #%d | Test:%d | %s %s | Status:%s%n",
+                                    r.getResultId(), r.getTestId(), r.getResultValue(), r.getUnit(), r.getStatus());
+                        }
+                    }
+                    case "15" -> {
+                        int admId = promptInt("Admission ID: ", 1, Integer.MAX_VALUE);
+                        IpdAdmission adm = ipdService.findAdmissionById(admId)
+                                .orElseThrow(() -> new ResourceNotFoundException("Admission not found."));
+                        MedicalDischargeSummary sum = new MedicalDischargeSummary();
+                        sum.setAdmissionId(admId);
+                        sum.setPatientId(adm.getPatientId());
+                        sum.setTreatingDoctorId(adm.getDoctorId());
+                        sum.setRecordedDiagnoses(promptNonEmptyString("Recorded Diagnoses: "));
+                        sum.setTreatmentSummary(promptNonEmptyString("Treatment Summary: "));
+                        sum.setConditionAtDischarge(promptNonEmptyString("Condition at Discharge: "));
+                        sum.setFollowUpInstructions(promptNonEmptyString("Follow-up Instructions: "));
+                        MedicalDischargeSummary saved = clinicalEmrService.createDischargeSummary(sum);
+                        printSuccess("Medical Discharge Summary draft created: " + saved.getSummaryNo() + " [#" + saved.getSummaryId() + "]");
+                    }
+                    case "16" -> {
+                        int sumId = promptInt("Medical Discharge Summary ID to Finalize: ", 1, Integer.MAX_VALUE);
+                        MedicalDischargeSummary fin = clinicalEmrService.finalizeDischargeSummary(sumId);
+                        printSuccess("Medical Discharge Summary " + fin.getSummaryNo() + " FINALIZED.");
+                    }
+                    case "17" -> {
+                        String uhid = promptNonEmptyString("Patient UHID: ");
+                        Patient pt = patientRepository.findByUhid(uhid)
+                                .orElseThrow(() -> new ResourceNotFoundException("Patient not found."));
+                        for (ClinicalDocument d : clinicalEmrService.getDocumentsForPatient(pt.getPatientId())) {
+                            System.out.println("  " + d.getDocumentUid() + " | " + d.getDocumentType() + " | " + d.getOriginalFilename());
+                        }
+                    }
+                    case "0" -> {
+                        return;
+                    }
+                    default -> printWarning("Invalid option.");
+                }
+            } catch (CancelOperationException ce) {
+                printInfo("Operation cancelled.");
+            } catch (ValidationException | ResourceNotFoundException ve) {
+                printWarning(ve.getMessage());
+            } catch (NumberFormatException nfe) {
+                printWarning("Invalid numeric input.");
+            } catch (HmsException he) {
+                printError("Clinical Error: " + he.getMessage());
+            }
+        }
+    }
+
+    private void handleLaboratoryMenu(User user) {
+        authService.requirePermission(Permission.VIEW_LAB_OPERATIONS);
+        while (true) {
+            try {
+                System.out.println("\n" + "=".repeat(64));
+                System.out.println("  LABORATORY & DIAGNOSTIC MANAGEMENT");
+                System.out.println("=".repeat(64));
+                System.out.println("  [1]  Manage Laboratory Test Catalog");
+                System.out.println("  [2]  View Pending Laboratory Orders");
+                System.out.println("  [3]  Record Specimen Collection");
+                System.out.println("  [4]  Receive Specimen");
+                System.out.println("  [5]  Reject Specimen");
+                System.out.println("  [6]  Enter Laboratory Results");
+                System.out.println("  [7]  Verify Laboratory Results");
+                System.out.println("  [8]  Release Laboratory Report");
+                System.out.println("  [9]  Search Laboratory Orders");
+                System.out.println("  [10] Print Laboratory Report PDF");
+                System.out.println("  [11] View Laboratory Operational Reports");
+                System.out.println("  [0]  Back to Main Menu");
+                System.out.println("-".repeat(64));
+                System.out.print("Select Option: ");
+                if (!scanner.hasNextLine()) return;
+                String choice = scanner.nextLine().trim();
+
+                switch (choice) {
+                    case "1" -> {
+                        for (LabTest t : laboratoryService.getActiveTests()) {
+                            System.out.printf("  [%d] %s | %s (%s) | INR %s%n",
+                                    t.getTestId(), t.getTestCode(), t.getTestName(), t.getTestCategory(), t.getPrice());
+                        }
+                        if (authService.hasPermission(Permission.MANAGE_LAB_CATALOG)) {
+                            System.out.print("Add new lab test? (yes/no): ");
+                            if ("yes".equalsIgnoreCase(scanner.nextLine().trim())) {
+                                LabTest t = new LabTest();
+                                t.setTestCode(promptNonEmptyString("Test Code: "));
+                                t.setTestName(promptNonEmptyString("Test Name: "));
+                                t.setTestCategory(promptNonEmptyString("Category: "));
+                                t.setSpecimenType(promptNonEmptyString("Specimen Type: "));
+                                t.setPrice(promptBigDecimal("Price (INR): ", BigDecimal.ZERO));
+                                LabTest saved = laboratoryService.createTest(t);
+                                printSuccess("Lab test created: " + saved.getTestCode());
+                            }
+                        }
+                    }
+                    case "2" -> {
+                        for (LabOrder o : laboratoryService.getOrders(null, true)) {
+                            System.out.printf("  #%d [%s] | Patient:%d | Priority:%s | Status:%s%n",
+                                    o.getOrderId(), o.getOrderNo(), o.getPatientId(), o.getPriority(), o.getStatus());
+                        }
+                    }
+                    case "3" -> {
+                        int orderId = promptInt("Lab Order ID: ", 1, Integer.MAX_VALUE);
+                        int patId = promptInt("Patient ID: ", 1, Integer.MAX_VALUE);
+                        String type = promptNonEmptyString("Specimen Type: ");
+                        LabSpecimen sp = laboratoryService.collectSpecimen(orderId, patId, type, null);
+                        printSuccess("Specimen collected: " + sp.getSpecimenNo() + " [#" + sp.getSpecimenId() + "]");
+                    }
+                    case "4" -> {
+                        int specId = promptInt("Specimen ID to Receive: ", 1, Integer.MAX_VALUE);
+                        LabSpecimen sp = laboratoryService.receiveSpecimen(specId);
+                        printSuccess("Specimen " + sp.getSpecimenNo() + " RECEIVED.");
+                    }
+                    case "5" -> {
+                        int specId = promptInt("Specimen ID to Reject: ", 1, Integer.MAX_VALUE);
+                        String reason = promptNonEmptyString("Rejection Reason: ");
+                        LabSpecimen sp = laboratoryService.rejectSpecimen(specId, reason);
+                        printSuccess("Specimen " + sp.getSpecimenNo() + " REJECTED.");
+                    }
+                    case "6" -> {
+                        int orderItemId = promptInt("Lab Order Item ID: ", 1, Integer.MAX_VALUE);
+                        LabResult r = new LabResult();
+                        r.setOrderItemId(orderItemId);
+                        r.setResultType(promptNonEmptyString("Result Type (NUMERIC / QUALITATIVE / TEXT): ").toUpperCase());
+                        r.setResultValue(promptNonEmptyString("Result Value: "));
+                        System.out.print("Unit (optional): ");
+                        r.setUnit(scanner.nextLine().trim());
+                        System.out.print("Applicable Reference Range (optional): ");
+                        r.setApplicableReferenceRange(scanner.nextLine().trim());
+                        LabResult saved = laboratoryService.enterResult(r);
+                        printSuccess("Draft Result #" + saved.getResultId() + " entered.");
+                    }
+                    case "7" -> {
+                        int resId = promptInt("Result ID to Verify: ", 1, Integer.MAX_VALUE);
+                        LabResult ver = laboratoryService.verifyResult(resId);
+                        printSuccess("Result #" + ver.getResultId() + " VERIFIED.");
+                    }
+                    case "8" -> {
+                        int orderId = promptInt("Lab Order ID to Release: ", 1, Integer.MAX_VALUE);
+                        LabOrder rel = laboratoryService.releaseOrderReport(orderId);
+                        printSuccess("Lab Order " + rel.getOrderNo() + " RELEASED.");
+                    }
+                    case "9" -> {
+                        for (LabOrder o : laboratoryService.getOrders(null, false)) {
+                            System.out.printf("  #%d [%s] | Patient:%d | Status:%s%n",
+                                    o.getOrderId(), o.getOrderNo(), o.getPatientId(), o.getStatus());
+                        }
+                    }
+                    case "10" -> {
+                        int orderId = promptInt("Lab Order ID to Print: ", 1, Integer.MAX_VALUE);
+                        LabOrder order = laboratoryService.getOrders(null, false).stream()
+                                .filter(o -> o.getOrderId() == orderId).findFirst()
+                                .orElseThrow(() -> new ResourceNotFoundException("Lab order not found."));
+                        Patient pt = patientRepository.findById(order.getPatientId())
+                                .orElseThrow(() -> new ResourceNotFoundException("Patient not found."));
+                        Path pdf = PdfReceiptGenerator.generateLabReportPdf(order, pt, laboratoryService.getResultsForOrder(orderId));
+                        printSuccess("Lab Report PDF generated: " + pdf);
+                    }
+                    case "11" -> {
+                        ClinicalOperationalSummary s = clinicalEmrService.getOperationalSummary();
+                        System.out.println("\n--- CLINICAL & LABORATORY OPERATIONAL REPORT ---");
+                        System.out.println("Completed Encounters     : " + s.completedEncounters());
+                        System.out.println("Pending Clinical Notes   : " + s.pendingClinicalNotes());
+                        System.out.println("Pending Lab Orders       : " + s.pendingLabOrders());
+                        System.out.println("Specimens Awaiting Proc  : " + s.specimensAwaitingProcessing());
+                        System.out.println("Results Awaiting Verify  : " + s.resultsAwaitingVerification());
+                        System.out.println("Released Lab Reports     : " + s.releasedLabReports());
+                        System.out.println("Avg Lab Turnaround (hrs) : " + s.averageLabTurnaroundHours());
+                        System.out.println("Pending / Partial Rx     : " + s.pendingPrescriptions() + " / " + s.partiallyDispensedPrescriptions());
+                        System.out.println("Pending Med Disch Summ   : " + s.pendingMedicalDischargeSummaries());
+                    }
+                    case "0" -> {
+                        return;
+                    }
+                    default -> printWarning("Invalid option.");
+                }
+            } catch (CancelOperationException ce) {
+                printInfo("Operation cancelled.");
+            } catch (ValidationException | ResourceNotFoundException ve) {
+                printWarning(ve.getMessage());
+            } catch (NumberFormatException nfe) {
+                printWarning("Invalid numeric input.");
+            } catch (HmsException he) {
+                printError("Laboratory Error: " + he.getMessage());
+            }
+        }
+    }
+
+    private LocalDate[] promptDateRange(LocalDate defaultFrom, LocalDate defaultTo) {
+        System.out.print("From Date (YYYY-MM-DD, Enter for " + defaultFrom + "): ");
+        String fromStr = scanner.nextLine().trim();
+        LocalDate from = fromStr.isEmpty() ? defaultFrom : LocalDate.parse(fromStr);
+        System.out.print("To Date (YYYY-MM-DD, Enter for " + defaultTo + "): ");
+        String toStr = scanner.nextLine().trim();
+        LocalDate to = toStr.isEmpty() ? defaultTo : LocalDate.parse(toStr);
+        return new LocalDate[]{from, to};
+    }
+
+    private void handleOwnerDashboardMenu(User user) {
+        authService.requirePermission(Permission.VIEW_EXECUTIVE_DASHBOARD);
+        while (true) {
+            System.out.println("\n=== HOSPITAL OWNER DASHBOARD & BUSINESS INTELLIGENCE ===");
+            System.out.println("[1] Executive Owner Dashboard");
+            System.out.println("[2] Cash Flow Statement");
+            System.out.println("[3] Operating Profitability & Pharmacy Margin");
+            System.out.println("[4] Revenue by Channel (OPD/IPD/LAB/PHARMACY)");
+            System.out.println("[5] Patient Receivables Aging Report");
+            System.out.println("[6] Department Performance Report");
+            System.out.println("[7] Doctor Utilization & OPD Revenue");
+            System.out.println("[8] IPD Ward Occupancy & ALOS Analytics");
+            System.out.println("[9] Laboratory Volume & Turnaround");
+            System.out.println("[10] Cross-Module Financial & Inventory Reconciliation");
+            System.out.println("[11] Export Executive Summary (CSV / PDF)");
+            System.out.println("[0] Back to Main Menu");
+            System.out.print("Select option: ");
+            String choice = scanner.nextLine().trim();
+            if ("0".equals(choice)) {
+                return;
+            }
+            try {
+                LocalDate today = LocalDate.now(BusinessAnalyticsRepository.HOSPITAL_ZONE);
+                switch (choice) {
+                    case "1" -> {
+                        LocalDate[] range = promptDateRange(today.withDayOfMonth(1), today);
+                        OwnerDashboardSummary s = businessAnalyticsService.getOwnerDashboard(range[0], range[1]);
+                        System.out.println("\n--- OWNER EXECUTIVE DASHBOARD (" + s.fromDate() + " to " + s.toDate() + ") ---");
+                        System.out.println("Gross Billed          : INR " + s.grossBilled());
+                        System.out.println("Discounts / Waived    : INR " + s.approvedDiscounts() + " / INR " + s.waivedAmounts());
+                        System.out.println("Credit Notes          : INR " + s.creditNotes());
+                        System.out.println("Adjusted Billed       : INR " + s.adjustedBilled());
+                        System.out.println("Gross / Net Collects  : INR " + s.grossCollections() + " / INR " + s.netCollections());
+                        System.out.println("Verified Refunds      : INR " + s.verifiedRefunds());
+                        System.out.println("Patient Receivables   : INR " + s.outstandingPatientReceivables());
+                        System.out.println("Approved Op Expenses  : INR " + s.operatingExpensesApproved());
+                        System.out.println("Expense Payments Made : INR " + s.expensePaymentsMade());
+                        System.out.println("Supplier Payable Bal  : INR " + s.supplierOutstandingBalances());
+                        System.out.println("IPD Advances Held     : INR " + s.patientAdvanceBalancesHeld());
+                        System.out.println("Patients (Tot / New)  : " + s.totalRegisteredPatients() + " / " + s.newPatientRegistrations());
+                        System.out.println("OPD Appts (Tot/Comp)  : " + s.opdAppointments() + " / " + s.completedAppointments() + " (Canc: " + s.cancelledAppointments() + ")");
+                        System.out.println("Active Doctors        : " + s.activeDoctors());
+                        System.out.println("Beds (Occ/Avail/Rate) : " + s.occupiedBeds() + "/" + s.availableBeds() + " (" + s.bedOccupancyRatePercent() + "%)");
+                        System.out.println("IPD (Admit/Discharge) : " + s.admissionsCount() + " / " + s.dischargesCount());
+                        System.out.println("Lab (Orders/Released) : " + s.labOrdersCount() + " / " + s.releasedLabReportsCount());
+                        System.out.println("Pharmacy Bills        : " + s.pharmacySalesTransactions() + " | LowStock=" + s.lowStockMedicinesCount() + " | NearExpiry=" + s.nearExpiryBatchesCount());
+                    }
+                    case "2" -> {
+                        LocalDate[] range = promptDateRange(today.withDayOfMonth(1), today);
+                        CashFlowSummary cf = businessAnalyticsService.getCashFlowSummary(range[0], range[1]);
+                        System.out.println("\n--- CASH FLOW SUMMARY (" + cf.fromDate() + " to " + cf.toDate() + ") ---");
+                        System.out.println("Patient Collections   : INR " + cf.verifiedPatientCollections()
+                                + " (Cash: " + cf.cashCollections() + ", Digital: " + cf.digitalCollections() + ")");
+                        System.out.println("IPD Advances Received : INR " + cf.advancePaymentsReceived());
+                        System.out.println("Verified Refunds Out  : INR " + cf.verifiedRefunds());
+                        System.out.println("Supplier Payments Out : INR " + cf.supplierPaymentsOutflow());
+                        System.out.println("Operating Exp Outflow : INR " + cf.operatingExpensePaymentsOutflow());
+                        System.out.println("Net Cash Movement     : INR " + cf.netRecordedCashMovement());
+                    }
+                    case "3" -> {
+                        LocalDate[] range = promptDateRange(today.withDayOfMonth(1), today);
+                        ProfitabilitySummary p = businessAnalyticsService.getProfitabilitySummary(range[0], range[1]);
+                        System.out.println("\n--- PROFITABILITY & PHARMACY MARGIN (" + p.fromDate() + " to " + p.toDate() + ") ---");
+                        System.out.println("Adjusted Billed Income: INR " + p.adjustedBilledIncome());
+                        System.out.println("Known Pharmacy COGS   : INR " + p.knownCostOfGoodsSold() + (p.cogsIncomplete() ? " [INCOMPLETE]" : ""));
+                        System.out.println("Operating Expenses    : INR " + p.recordedOperatingExpenses());
+                        System.out.println("Est. Operating Surplus: INR " + p.estimatedOperatingSurplusOrDeficit());
+                        System.out.println("Pharmacy Sales / Margin: INR " + p.pharmacySalesRevenue() + " / INR " + p.pharmacyGrossMargin());
+                        System.out.println("Note: " + p.disclaimer());
+                    }
+                    case "4" -> {
+                        LocalDate[] range = promptDateRange(today.withDayOfMonth(1), today);
+                        List<String[]> rows = businessAnalyticsService.getRevenueByChannel(range[0], range[1]);
+                        System.out.println("\n--- REVENUE BY CHANNEL ---");
+                        for (String[] r : rows) {
+                            System.out.printf("  %-10s | Invoices=%-4s | Gross=%-10s | Net=%-10s | Collected=%s%n",
+                                    r[0], r[1], r[2], r[3], r[4]);
+                        }
+                    }
+                    case "5" -> {
+                        List<String[]> rows = businessAnalyticsService.getReceivablesAging();
+                        System.out.println("\n--- RECEIVABLES AGING ---");
+                        if (rows.isEmpty()) {
+                            printInfo("No outstanding patient receivables.");
+                        }
+                        for (String[] r : rows) {
+                            System.out.printf("  %s | %s | %s | Net=%s | Paid=%s | Due=%s | %s days (%s)%n",
+                                    r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
+                        }
+                    }
+                    case "6" -> {
+                        LocalDate[] range = promptDateRange(today.withDayOfMonth(1), today);
+                        for (String[] r : businessAnalyticsService.getDepartmentPerformance(range[0], range[1])) {
+                            System.out.printf("  %-22s | Adm=%-3s | Inv=%-4s | NetBilled=%-10s | OpExp=%s%n",
+                                    r[0], r[1], r[2], r[3], r[4]);
+                        }
+                    }
+                    case "7" -> {
+                        LocalDate[] range = promptDateRange(today.withDayOfMonth(1), today);
+                        for (String[] r : businessAnalyticsService.getDoctorPerformance(range[0], range[1])) {
+                            System.out.printf("  %-22s | %-16s | Appts=%s/%s | Labs=%s | OPD Billed=%s%n",
+                                    r[0], r[1], r[3], r[2], r[4], r[5]);
+                        }
+                    }
+                    case "8" -> {
+                        LocalDate[] range = promptDateRange(today.withDayOfMonth(1), today);
+                        for (String[] r : businessAnalyticsService.getIpdAnalytics(range[0], range[1])) {
+                            System.out.printf("  %-18s | Total=%-4s | Occ=%-4s | Avail=%-4s | Metric=%s%n",
+                                    r[0], r[1], r[2], r[3], r[4]);
+                        }
+                    }
+                    case "9" -> {
+                        LocalDate[] range = promptDateRange(today.withDayOfMonth(1), today);
+                        for (String[] r : businessAnalyticsService.getLabAnalytics(range[0], range[1])) {
+                            System.out.printf("  %-28s | Ordered=%-4s | Released=%-4s | AvgTAT=%s%n",
+                                    r[0], r[1], r[2], r[3]);
+                        }
+                    }
+                    case "10" -> {
+                        ReconciliationReport rec = businessAnalyticsService.runCrossModuleReconciliation();
+                        System.out.println("\n--- CROSS-MODULE RECONCILIATION ---");
+                        System.out.println("Invoice Net Expected  : INR " + rec.totalInvoiceNetExpected());
+                        System.out.println("Verified Payments     : INR " + rec.totalPaymentsRecorded());
+                        System.out.println("IPD Advances (Col/Alc): INR " + rec.totalIpdAdvancesCollected() + " / INR " + rec.totalIpdAdvancesAllocated());
+                        System.out.println("Outstanding (Calc/Inv): INR " + rec.totalOutstandingCalculated() + " / INR " + rec.totalOutstandingFromInvoices());
+                        System.out.println("Supplier (Inv/Set/Due): INR " + rec.totalSupplierInvoiced() + " / " + rec.totalSupplierPaidAndCredited() + " / " + rec.totalSupplierOutstanding());
+                        System.out.println("Expenses (Oblig/Paid) : INR " + rec.totalExpenseObligations() + " / INR " + rec.totalExpensePaid());
+                        System.out.println("Inventory Batch Diffs : " + rec.inventoryBatchMismatches());
+                        if (rec.discrepancies().isEmpty()) {
+                            printSuccess("All cross-module reconciliation checks passed with 0 discrepancies.");
+                        } else {
+                            for (String d : rec.discrepancies()) {
+                                printWarning("Discrepancy: " + d);
+                            }
+                        }
+                    }
+                    case "11" -> {
+                        authService.requirePermission(Permission.EXPORT_MANAGEMENT_REPORTS);
+                        LocalDate[] range = promptDateRange(today.withDayOfMonth(1), today);
+                        OwnerDashboardSummary s = businessAnalyticsService.getOwnerDashboard(range[0], range[1]);
+                        String stamp = today + "_" + System.currentTimeMillis();
+                        List<String> headers = List.of("Metric", "Value");
+                        List<String[]> csvRows = List.of(
+                                new String[]{"Period", s.fromDate() + " to " + s.toDate()},
+                                new String[]{"Gross Billed", s.grossBilled().toPlainString()},
+                                new String[]{"Adjusted Billed", s.adjustedBilled().toPlainString()},
+                                new String[]{"Net Collections", s.netCollections().toPlainString()},
+                                new String[]{"Outstanding Patient Receivables", s.outstandingPatientReceivables().toPlainString()},
+                                new String[]{"Approved Operating Expenses", s.operatingExpensesApproved().toPlainString()},
+                                new String[]{"Expense Payments Made", s.expensePaymentsMade().toPlainString()},
+                                new String[]{"Supplier Outstanding Balances", s.supplierOutstandingBalances().toPlainString()},
+                                new String[]{"Bed Occupancy %", s.bedOccupancyRatePercent().toPlainString()}
+                        );
+                        Path csvPath = CsvExporter.exportManagementReportCsv(
+                                "CarePlus HMS Executive Summary", headers, csvRows, "owner_summary_" + stamp + ".csv");
+                        List<String> pdfLines = csvRows.stream().map(r -> r[0] + ": " + r[1]).toList();
+                        Path pdfPath = PdfReceiptGenerator.generateManagementReportPdf(
+                                "Executive Summary", s.fromDate() + " to " + s.toDate(), user.getUsername(),
+                                pdfLines, "owner_summary_" + stamp + ".pdf");
+                        auditService.record(user, AuditAction.MANAGEMENT_REPORT_EXPORTED, "MANAGEMENT_REPORT", "0",
+                                AuditOutcome.SUCCESS, "Exported executive CSV & PDF: " + csvPath.getFileName());
+                        printSuccess("Exported CSV: " + csvPath + " | PDF: " + pdfPath);
+                    }
+                    default -> printWarning("Invalid option.");
+                }
+            } catch (DateTimeParseException dtpe) {
+                printWarning("Invalid date format. Please use YYYY-MM-DD.");
+            } catch (HmsException | SQLException ex) {
+                printError("Analytics Error: " + ex.getMessage());
+            } catch (IllegalArgumentException iae) {
+                printWarning(iae.getMessage());
+            }
+        }
+    }
+
+    private void handleExpenseBudgetMenu(User user) {
+        authService.requirePermission(Permission.CREATE_EXPENSE);
+        while (true) {
+            System.out.println("\n=== EXPENSE, COMPENSATION & BUDGET MANAGEMENT ===");
+            System.out.println("[1] List Expense Categories");
+            System.out.println("[2] Create Expense Category");
+            System.out.println("[3] Create & Submit Hospital Expense");
+            System.out.println("[4] List Expenses");
+            System.out.println("[5] Approve / Reject Submitted Expense");
+            System.out.println("[6] Record Expense Payment");
+            System.out.println("[7] Reverse Approved Expense");
+            System.out.println("[8] Employee Compensation Expenses");
+            System.out.println("[9] Budgets & Budget vs Actual Variance");
+            System.out.println("[10] Business Alerts & Threshold Monitoring");
+            System.out.println("[0] Back to Main Menu");
+            System.out.print("Select option: ");
+            String choice = scanner.nextLine().trim();
+            if ("0".equals(choice)) {
+                return;
+            }
+            try {
+                switch (choice) {
+                    case "1" -> {
+                        for (ExpenseCategory c : expenseBudgetService.getCategories(false)) {
+                            System.out.printf("  [%d] %-14s | %-28s | %s%n",
+                                    c.getCategoryId(), c.getCategoryCode(), c.getCategoryName(), c.getDescription());
+                        }
+                    }
+                    case "2" -> {
+                        ExpenseCategory c = new ExpenseCategory();
+                        c.setCategoryCode(promptNonEmptyString("Category Code (e.g. MARKETING): "));
+                        c.setCategoryName(promptNonEmptyString("Category Name: "));
+                        System.out.print("Description: ");
+                        c.setDescription(scanner.nextLine().trim());
+                        ExpenseCategory saved = expenseBudgetService.createCategory(c);
+                        printSuccess("Created category #" + saved.getCategoryId() + " (" + saved.getCategoryCode() + ")");
+                    }
+                    case "3" -> {
+                        HospitalExpense e = new HospitalExpense();
+                        e.setCategoryId(promptInt("Category ID: ", 1, Integer.MAX_VALUE));
+                        System.out.print("Department ID (Enter for hospital-wide): ");
+                        String deptStr = scanner.nextLine().trim();
+                        if (!deptStr.isEmpty()) {
+                            e.setDepartmentId(Integer.parseInt(deptStr));
+                        }
+                        System.out.print("Expense Date (YYYY-MM-DD, Enter for today): ");
+                        String dateStr = scanner.nextLine().trim();
+                        e.setExpenseDate(dateStr.isEmpty() ? LocalDate.now() : LocalDate.parse(dateStr));
+                        e.setVendorName(promptNonEmptyString("Payee / Vendor Name: "));
+                        System.out.print("Supporting Doc / Bill Ref (optional): ");
+                        e.setSupportingDocRef(scanner.nextLine().trim());
+                        e.setAmount(promptBigDecimal("Base Amount (INR): ", new BigDecimal("0.01")));
+                        e.setTaxAmount(promptBigDecimal("Tax Amount (INR, 0 if none): ", BigDecimal.ZERO));
+                        e.setDescription(promptNonEmptyString("Description / Notes: "));
+                        HospitalExpense created = expenseBudgetService.createDraftExpense(e);
+                        System.out.print("Submit expense now for approval? (yes/no): ");
+                        if ("yes".equalsIgnoreCase(scanner.nextLine().trim())) {
+                            created = expenseBudgetService.submitExpense(created.getExpenseId());
+                        }
+                        printSuccess("Expense " + created.getExpenseNo() + " (ID=" + created.getExpenseId()
+                                + ") | Total=INR " + created.getTotalAmount() + " | Status=" + created.getStatus());
+                    }
+                    case "4" -> {
+                        System.out.print("Filter by Status (Enter for all, or DRAFT/PENDING_APPROVAL/APPROVED/PARTIALLY_PAID/PAID/REJECTED/REVERSED): ");
+                        String st = scanner.nextLine().trim();
+                        for (HospitalExpense e : expenseBudgetService.getExpenses(st.isEmpty() ? null : st.toUpperCase())) {
+                            System.out.printf("  [%d] %s | %s | %s | Total=%s | Paid=%s | %s%n",
+                                    e.getExpenseId(), e.getExpenseNo(), e.getExpenseDate(),
+                                    e.getVendorName(), e.getTotalAmount(), e.getPaidAmount(), e.getStatus());
+                        }
+                    }
+                    case "5" -> {
+                        int id = promptInt("Expense ID: ", 1, Integer.MAX_VALUE);
+                        System.out.print("Action (APPROVE / REJECT): ");
+                        String act = scanner.nextLine().trim().toUpperCase();
+                        String notes = promptNonEmptyString("Approval/Rejection Notes: ");
+                        HospitalExpense updated = "APPROVE".equals(act)
+                                ? expenseBudgetService.approveExpense(id, notes)
+                                : expenseBudgetService.rejectExpense(id, notes);
+                        printSuccess("Expense " + updated.getExpenseNo() + " is now " + updated.getStatus());
+                    }
+                    case "6" -> {
+                        int id = promptInt("Expense ID: ", 1, Integer.MAX_VALUE);
+                        BigDecimal amt = promptBigDecimal("Payment Amount (INR): ", new BigDecimal("0.01"));
+                        System.out.print("Payment Mode (BANK_TRANSFER / CASH / UPI / CHEQUE): ");
+                        String mode = scanner.nextLine().trim().toUpperCase();
+                        if (mode.isEmpty()) mode = "BANK_TRANSFER";
+                        String ref = promptNonEmptyString("Payment Reference / UTR: ");
+                        ExpensePayment p = expenseBudgetService.recordExpensePayment(id, amt, mode, ref);
+                        printSuccess("Payment #" + p.getExpensePaymentId() + " recorded for Expense ID="
+                                + p.getExpenseId() + " | Amount=INR " + p.getAmount() + " (" + p.getPaymentMode() + ")");
+                    }
+                    case "7" -> {
+                        int id = promptInt("Expense ID to reverse: ", 1, Integer.MAX_VALUE);
+                        String reason = promptNonEmptyString("Reversal Reason: ");
+                        HospitalExpense rev = expenseBudgetService.reverseExpense(id, reason);
+                        printSuccess("Expense " + rev.getExpenseNo() + " reversed.");
+                    }
+                    case "8" -> {
+                        System.out.print("[1] View Compensations  [2] Record Compensation: ");
+                        String sub = scanner.nextLine().trim();
+                        if ("1".equals(sub)) {
+                            for (EmployeeCompensation c : expenseBudgetService.getCompensations()) {
+                                System.out.printf("  [%d] EmpUserID=%d | Period=%s | Base=%s | Addl=%s | Ded=%s | Net=%s%n",
+                                        c.getCompensationId(), c.getEmployeeUserId(),
+                                        c.getCompensationPeriod(), c.getBaseAmount(), c.getAdditionalAmount(),
+                                        c.getDeductionsAmount(), c.getNetPayable());
+                            }
+                        } else if ("2".equals(sub)) {
+                            EmployeeCompensation c = new EmployeeCompensation();
+                            c.setEmployeeUserId(promptInt("Employee User ID: ", 1, Integer.MAX_VALUE));
+                            c.setCompensationPeriod(promptNonEmptyString("Pay Period (YYYY-MM): "));
+                            c.setBaseAmount(promptBigDecimal("Base Amount (INR): ", BigDecimal.ZERO));
+                            c.setAdditionalAmount(promptBigDecimal("Additional/Incentive (INR): ", BigDecimal.ZERO));
+                            c.setDeductionsAmount(promptBigDecimal("Deductions (INR): ", BigDecimal.ZERO));
+                            EmployeeCompensation saved = expenseBudgetService.recordCompensation(c);
+                            printSuccess("Compensation recorded (ID=" + saved.getCompensationId()
+                                    + ", Linked Expense ID=" + saved.getExpenseId()
+                                    + ", Net=INR " + saved.getNetPayable() + ")");
+                        }
+                    }
+                    case "9" -> {
+                        System.out.print("[1] View Budget vs Actual  [2] Save New Budget Version: ");
+                        String sub = scanner.nextLine().trim();
+                        if ("1".equals(sub)) {
+                            String ym = promptNonEmptyString("Period YYYY-MM: ");
+                            for (HospitalBudget hb : expenseBudgetService.getBudgetVariance(ym)) {
+                                System.out.printf("  CatID=%d | v%d | Planned=%s | Approved=%s | Actual=%s | Remaining=%s%n",
+                                        hb.getCategoryId(), hb.getVersionNo(), hb.getPlannedAmount(),
+                                        hb.getApprovedAmount(), hb.getActualExpense(), hb.getRemainingBudget());
+                            }
+                        } else if ("2".equals(sub)) {
+                            HospitalBudget b = new HospitalBudget();
+                            b.setFinancialPeriod(promptNonEmptyString("Period (YYYY-MM): "));
+                            b.setCategoryId(promptInt("Expense Category ID: ", 1, Integer.MAX_VALUE));
+                            b.setPlannedAmount(promptBigDecimal("Planned Budget (INR): ", BigDecimal.ZERO));
+                            b.setApprovedAmount(promptBigDecimal("Approved Budget (INR): ", new BigDecimal("0.01")));
+                            HospitalBudget saved = expenseBudgetService.saveBudget(b);
+                            printSuccess("Saved budget v" + saved.getVersionNo() + " for " + saved.getFinancialPeriod());
+                        }
+                    }
+                    case "10" -> {
+                        List<BusinessAlert> alerts = expenseBudgetService.getActiveAlerts();
+                        if (alerts.isEmpty()) {
+                            printInfo("No active business alerts.");
+                        } else {
+                            for (BusinessAlert a : alerts) {
+                                System.out.printf("  [%d] [%s] %s: %s (Status=%s)%n",
+                                        a.getAlertId(), a.getSeverity(), a.getAlertType(), a.getMessage(), a.getStatus());
+                            }
+                            System.out.print("Enter Alert ID to acknowledge (or Enter to skip): ");
+                            String ack = scanner.nextLine().trim();
+                            if (!ack.isEmpty()) {
+                                expenseBudgetService.acknowledgeAlert(Integer.parseInt(ack));
+                                printSuccess("Alert acknowledged.");
+                            }
+                        }
+                    }
+                    default -> printWarning("Invalid option.");
+                }
+            } catch (DateTimeParseException dtpe) {
+                printWarning("Invalid date format. Please use YYYY-MM-DD.");
+            } catch (HmsException ex) {
+                printError("Expense/Budget Error: " + ex.getMessage());
+            } catch (IllegalArgumentException iae) {
+                printWarning(iae.getMessage());
+            }
+        }
     }
 }

@@ -189,7 +189,6 @@ public class InvoiceRepository {
                 FROM refunds r
                 JOIN invoices i ON r.invoice_id = i.invoice_id
                 WHERE i.branch_id = ?
-                  AND r.refund_status = 'COMPLETED'
                   AND (?::date IS NULL OR r.created_at::date >= ?)
                   AND (?::date IS NULL OR r.created_at::date <= ?)
                 """;
@@ -208,7 +207,6 @@ public class InvoiceRepository {
                 FROM refunds r
                 JOIN invoices i ON r.invoice_id = i.invoice_id
                 WHERE i.branch_id = ?
-                  AND r.refund_status = 'COMPLETED'
                   AND (?::date IS NULL OR r.created_at::date >= ?)
                   AND (?::date IS NULL OR r.created_at::date <= ?)
                 GROUP BY r.refund_mode

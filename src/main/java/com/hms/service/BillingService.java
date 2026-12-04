@@ -204,6 +204,21 @@ public class BillingService {
                 paymentMode, referenceNo, actorUserId, false, null, false);
     }
 
+    public Invoice createPharmacyInvoiceInConnection(
+            Connection conn,
+            int branchId,
+            int patientId,
+            List<InvoiceItem> items,
+            BigDecimal initialPayment,
+            PaymentMode paymentMode,
+            String referenceNo,
+            Integer actorUserId,
+            boolean prescriptionConfirmed) throws SQLException {
+        return createInvoiceInternal(conn, branchId, patientId, null, null,
+                items, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, initialPayment,
+                paymentMode, referenceNo, actorUserId, false, null, prescriptionConfirmed);
+    }
+
     public Invoice createPharmacyInvoiceWithPrescriptionCheck(
             int branchId,
             int patientId,

@@ -5,12 +5,15 @@ import com.hms.exception.DatabaseException;
 import com.hms.exception.ResourceNotFoundException;
 import com.hms.exception.ValidationException;
 import com.hms.model.*;
+import com.hms.repository.AuditRepository;
 import com.hms.repository.IpdRepository;
+import com.hms.security.Permission;
 
 import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -20,14 +23,26 @@ import java.util.Optional;
 public class IpdService {
     private final IpdRepository ipdRepository;
     private final BillingService billingService;
+    private final AuthService authService;
+    private final AuditRepository auditRepository;
 
     public IpdService() {
-        this(new IpdRepository(), new BillingService());
+        this(new IpdRepository(), new BillingService(), null, null);
     }
 
     public IpdService(IpdRepository ipdRepository, BillingService billingService) {
+        this(ipdRepository, billingService, null, null);
+    }
+
+    public IpdService(
+            IpdRepository ipdRepository,
+            BillingService billingService,
+            AuthService authService,
+            AuditRepository auditRepository) {
         this.ipdRepository = ipdRepository;
         this.billingService = billingService;
+        this.authService = authService;
+        this.auditRepository = auditRepository;
     }
 
     public List<Bed> getAvailableBeds(int branchId) {
@@ -195,5 +210,105 @@ public class IpdService {
         } catch (SQLException e) {
             throw new DatabaseException("Database connection error during IPD discharge.", e);
         }
+    }
+
+    public IpdAdmission admitPatientAdvanced(IpdAdmission req) {
+        User actor = requirePermissionIfConfigured(Permission.IPD_ADMISSION);
+        if (req == null || req.getPatientId() <= 0 || req.getDoctorId() <= 0 || req.getBedId() <= 0) {
+            throw new ValidationException("Valid patient, doctor, and bed IDs are required.");
+        }
+        return ipdRepository.admitPatientAdvanced(req, actor, auditRepository);
+    }
+
+    public IpdAdmission transferPatient(int admissionId, int destBedId, Integer newTreatingDoctorId, String reason) {
+        User actor = requirePermissionIfConfigured(Permission.TRANSFER_PATIENT);
+        if (reason == null || reason.isBlank()) throw new ValidationException("Transfer reason is required.");
+        return ipdRepository.transferPatient(1, admissionId, destBedId, newTreatingDoctorId, reason.trim(), actor, auditRepository);
+    }
+
+    public List<BedOccupancyRecord> getOccupancyHistory(int admissionId) {
+        requirePermissionIfConfigured(Permission.VIEW_INPATIENT);
+        return ipdRepository.getOccupancyHistory(admissionId);
+    }
+
+    public List<IpdAdmission> searchAdmissions(String keyword) {
+        requirePermissionIfConfigured(Permission.VIEW_INPATIENT);
+        return ipdRepository.searchAdmissions(keyword);
+    }
+
+    public Optional<IpdAdmission> findAdmissionById(int admissionId) {
+        requirePermissionIfConfigured(Permission.VIEW_INPATIENT);
+        return ipdRepository.findAdmissionById(admissionId);
+    }
+
+    public IpdCharge postIpdCharge(IpdCharge charge, boolean prescriptionConfirmed) {
+        User actor = requirePermissionIfConfigured(Permission.POST_IPD_CHARGES);
+        if (charge == null || charge.getAdmissionId() <= 0) throw new ValidationException("Valid admission ID is required.");
+        if (charge.getQuantity() <= 0) throw new ValidationException("Quantity must be positive.");
+        if (charge.getUnitPrice() != null && charge.getUnitPrice().signum() < 0) {
+            throw new ValidationException("Unit price cannot be negative.");
+        }
+        if (charge.getServiceId() == null && charge.getMedicineId() == null
+                && (charge.getDescription() == null || charge.getDescription().isBlank())) {
+            throw new ValidationException("Charge description is required.");
+        }
+        return ipdRepository.postIpdCharge(charge, prescriptionConfirmed, actor, auditRepository);
+    }
+
+    public IpdAdvance collectAdvance(IpdAdvance adv) {
+        User actor = requirePermissionIfConfigured(Permission.COLLECT_IPD_ADVANCE);
+        if (adv == null || adv.getAdmissionId() <= 0) throw new ValidationException("Valid admission ID is required.");
+        if (adv.getAmount() == null || adv.getAmount().signum() <= 0) {
+            throw new ValidationException("Advance amount must be positive.");
+        }
+        if (adv.getPaymentMode() == null) throw new ValidationException("Payment mode is required.");
+        adv.setAmount(BillingRules.money(adv.getAmount()));
+        return ipdRepository.collectAdvance(adv, actor, auditRepository);
+    }
+
+    public IpdFinancialSummary getAdmissionFinancialSummary(int admissionId) {
+        requirePermissionIfConfigured(Permission.VIEW_IPD_FINANCIALS);
+        return ipdRepository.getAdmissionFinancialSummary(admissionId);
+    }
+
+    public IpdAdmission requestDischarge(int admissionId) {
+        User actor = requirePermissionIfConfigured(Permission.VIEW_INPATIENT);
+        return ipdRepository.updateDischargeStage(1, admissionId, AdmissionStatus.DISCHARGE_REQUESTED, actor, auditRepository);
+    }
+
+    public IpdAdmission authorizeClinicalDischarge(int admissionId) {
+        User doctor = requirePermissionIfConfigured(Permission.AUTHORIZE_CLINICAL_DISCHARGE);
+        return ipdRepository.updateDischargeStage(1, admissionId, AdmissionStatus.DISCHARGE_AUTHORIZED, doctor, auditRepository);
+    }
+
+    public Invoice finalizeIpdBilling(int admissionId, BigDecimal paymentNow, PaymentMode mode, String referenceNo) {
+        User actor = requirePermissionIfConfigured(Permission.PROCESS_ADMIN_DISCHARGE);
+        return ipdRepository.finalizeIpdBilling(1, admissionId, paymentNow, mode, referenceNo, actor, billingService, auditRepository);
+    }
+
+    public IpdAdmission completeAdminDischarge(int admissionId) {
+        User actor = requirePermissionIfConfigured(Permission.PROCESS_ADMIN_DISCHARGE);
+        return ipdRepository.completeAdminDischarge(1, admissionId, actor, auditRepository);
+    }
+
+    public void recordDischargeDocument(int admissionId, String docNo, String pdfPath) {
+        User actor = requirePermissionIfConfigured(Permission.VIEW_INPATIENT);
+        ipdRepository.recordDischargeDocument(1, admissionId, docNo, pdfPath, actor, auditRepository);
+    }
+
+    public IpdDashboardSummary getDashboardSummary() {
+        requirePermissionIfConfigured(Permission.VIEW_INPATIENT);
+        return ipdRepository.getDashboardSummary(1);
+    }
+
+    public IpdAnalyticsReport getAnalyticsReport(LocalDate from, LocalDate to) {
+        requirePermissionIfConfigured(Permission.VIEW_IPD_REPORTS);
+        return ipdRepository.getAnalyticsReport(1, from, to);
+    }
+
+    private User requirePermissionIfConfigured(Permission permission) {
+        if (authService == null) return null;
+        authService.requirePermission(permission);
+        return authService.getCurrentUser();
     }
 }

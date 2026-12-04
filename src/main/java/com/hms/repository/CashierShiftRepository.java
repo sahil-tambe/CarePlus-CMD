@@ -120,7 +120,7 @@ public class CashierShiftRepository {
         String sql = """
                 SELECT refund_mode, COALESCE(SUM(refund_amount), 0.00) AS total
                 FROM refunds
-                WHERE shift_id = ? AND refund_status = 'COMPLETED'
+                WHERE shift_id = ?
                 GROUP BY refund_mode
                 ORDER BY refund_mode
                 """;
@@ -195,7 +195,7 @@ public class CashierShiftRepository {
                 String cashRefundSql = """
                         SELECT COALESCE(SUM(refund_amount), 0.00)
                         FROM refunds
-                        WHERE shift_id = ? AND refund_mode = 'CASH' AND refund_status = 'COMPLETED'
+                        WHERE shift_id = ? AND refund_mode = 'CASH'
                         """;
                 try (PreparedStatement ps = conn.prepareStatement(cashRefundSql)) {
                     ps.setInt(1, shiftId);

@@ -2,12 +2,19 @@ package com.hms.util;
 
 import com.hms.config.DatabaseConfig;
 import com.hms.exception.HmsException;
+import com.hms.model.BedOccupancyRecord;
 import com.hms.model.CreditNote;
 import com.hms.model.Invoice;
 import com.hms.model.InvoiceItem;
 import com.hms.model.InvoiceStatus;
+import com.hms.model.IpdAdmission;
+import com.hms.model.LabOrder;
+import com.hms.model.LabResult;
+import com.hms.model.MedicalDischargeSummary;
 import com.hms.model.Patient;
 import com.hms.model.PaymentRecord;
+import com.hms.model.Prescription;
+import com.hms.model.PrescriptionItem;
 import com.hms.model.RefundRecord;
 import com.lowagie.text.*;
 import com.lowagie.text.pdf.PdfPCell;
@@ -270,6 +277,60 @@ public final class PdfReceiptGenerator {
         }
     }
 
+    public static Path generateDischargeDocumentPdf(
+            IpdAdmission adm,
+            Patient patient,
+            String doctorName,
+            java.util.List<BedOccupancyRecord> history,
+            String docNo,
+            String preparedBy) {
+        try {
+            Path dir = Paths.get("receipts");
+            Files.createDirectories(dir);
+            setRestrictivePermissions(dir, "rwx------");
+
+            Path outputPath = dir.resolve(docNo + ".pdf");
+            Document document = new Document(PageSize.A4, 36, 36, 36, 36);
+            PdfWriter.getInstance(document, new FileOutputStream(outputPath.toFile()));
+            document.open();
+
+            String hospitalName = DatabaseConfig.getProperty("hospital.name");
+            String branchName = DatabaseConfig.getProperty("hospital.branch");
+
+            Font titleFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 16);
+            Font boldFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 10);
+            Font subFont = FontFactory.getFont(FontFactory.HELVETICA, 10);
+
+            document.add(new Paragraph(hospitalName + " (" + branchName + ")\n", titleFont));
+            document.add(new Paragraph("ADMINISTRATIVE IPD DISCHARGE DOCUMENT\n", boldFont));
+            document.add(new Paragraph("(Administrative record only; not a clinical medical discharge summary.)\n\n", subFont));
+
+            document.add(new Paragraph("Document No     : " + docNo, boldFont));
+            document.add(new Paragraph("Admission No    : " + (adm.getAdmissionNo() != null ? adm.getAdmissionNo() : "ADM-" + adm.getAdmissionId()), subFont));
+            document.add(new Paragraph("Patient         : " + patient.getFullName() + " (" + patient.getUhid() + ")", subFont));
+            document.add(new Paragraph("Treating Doctor : " + (doctorName != null ? doctorName : "Doctor #" + adm.getDoctorId()), subFont));
+            document.add(new Paragraph("Admitted At     : " + adm.getAdmittedAt(), subFont));
+            document.add(new Paragraph("Discharged At   : " + (adm.getDischargedAt() != null ? adm.getDischargedAt() : "Pending"), subFont));
+            document.add(new Paragraph("Discharge Status: " + adm.getStatus(), boldFont));
+            document.add(new Paragraph("Final Invoice ID: " + (adm.getFinalInvoiceId() != null ? adm.getFinalInvoiceId() : "N/A"), subFont));
+            document.add(new Paragraph("Prepared By     : " + (preparedBy != null ? preparedBy : "System"), subFont));
+
+            if (history != null && !history.isEmpty()) {
+                document.add(new Paragraph("\nBed / Ward Stay History:", boldFont));
+                for (BedOccupancyRecord rec : history) {
+                    document.add(new Paragraph("  Bed #" + rec.getBedId() + " | Rate INR " + rec.getDailyRateSnapshot()
+                            + " | From " + rec.getStartedAt() + " To " + (rec.getEndedAt() != null ? rec.getEndedAt() : "Present"), subFont));
+                }
+            }
+
+            document.close();
+            setRestrictivePermissions(outputPath, "rw-------");
+            return outputPath;
+        } catch (Exception e) {
+            throw new HmsException("Failed to generate administrative discharge document PDF.", e);
+        }
+    }
+
     private static void setRestrictivePermissions(Path path, String posixMode) {
         try {
             if (Files.getFileStore(path).supportsFileAttributeView("posix")) {
@@ -284,5 +345,196 @@ public final class PdfReceiptGenerator {
         PdfPCell cell = new PdfPCell(new Phrase(text, font));
         cell.setPadding(5);
         table.addCell(cell);
+    }
+
+    public static Path generatePrescriptionPdf(Prescription rx, Patient patient, String doctorName, String regNo) {
+        try {
+            Path dir = Paths.get("receipts");
+            Files.createDirectories(dir);
+            setRestrictivePermissions(dir, "rwx------");
+            Path outputPath = dir.resolve(rx.getPrescriptionNo() + ".pdf");
+
+            Document document = new Document(PageSize.A4, 36, 36, 36, 36);
+            PdfWriter.getInstance(document, new FileOutputStream(outputPath.toFile()));
+            document.open();
+
+            String hospitalName = DatabaseConfig.getProperty("hospital.name");
+            String branchName = DatabaseConfig.getProperty("hospital.branch");
+            Font titleFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 16);
+            Font boldFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 10);
+            Font subFont = FontFactory.getFont(FontFactory.HELVETICA, 10);
+
+            document.add(new Paragraph(hospitalName + " (" + branchName + ") - CLINICAL PRESCRIPTION\n", titleFont));
+            if ("DRAFT".equals(rx.getStatus()) || "CANCELLED".equals(rx.getStatus()) || "AMENDED".equals(rx.getStatus())) {
+                document.add(new Paragraph("[STATUS: " + rx.getStatus() + "]\n", boldFont));
+            }
+            document.add(new Paragraph("Prescription No : " + rx.getPrescriptionNo() + " (v" + rx.getVersionNo() + ")", boldFont));
+            document.add(new Paragraph("Patient         : " + patient.getFullName() + " (" + patient.getUhid() + ")", subFont));
+            document.add(new Paragraph("Prescribing Doc : " + (doctorName != null ? doctorName : "Doctor #" + rx.getPrescribingDoctorId())
+                    + (regNo != null && !regNo.isBlank() ? " | Reg: " + regNo : ""), subFont));
+            document.add(new Paragraph("Status          : " + rx.getStatus() + "\n\n", subFont));
+
+            for (PrescriptionItem it : rx.getItems()) {
+                document.add(new Paragraph("- " + it.getMedicineNameSnapshot()
+                        + (it.getStrength() != null ? " (" + it.getStrength() + ")" : "")
+                        + " | Qty: " + it.getPrescribedQty()
+                        + " | Dosage: " + it.getDosageInstructions()
+                        + (it.getFrequency() != null ? " | Freq: " + it.getFrequency() : "")
+                        + (it.getDurationText() != null ? " | Duration: " + it.getDurationText() : ""), subFont));
+            }
+            if (rx.getClinicianInstructions() != null && !rx.getClinicianInstructions().isBlank()) {
+                document.add(new Paragraph("\nInstructions: " + rx.getClinicianInstructions(), subFont));
+            }
+            if (rx.getFollowUpInstructions() != null && !rx.getFollowUpInstructions().isBlank()) {
+                document.add(new Paragraph("Follow-up   : " + rx.getFollowUpInstructions(), subFont));
+            }
+
+            document.close();
+            setRestrictivePermissions(outputPath, "rw-------");
+            return outputPath;
+        } catch (Exception e) {
+            throw new HmsException("Failed to generate prescription PDF.", e);
+        }
+    }
+
+    public static Path generateLabReportPdf(LabOrder order, Patient patient, java.util.List<LabResult> results) {
+        try {
+            Path dir = Paths.get("receipts");
+            Files.createDirectories(dir);
+            setRestrictivePermissions(dir, "rwx------");
+            Path outputPath = dir.resolve(order.getOrderNo() + ".pdf");
+
+            Document document = new Document(PageSize.A4, 36, 36, 36, 36);
+            PdfWriter.getInstance(document, new FileOutputStream(outputPath.toFile()));
+            document.open();
+
+            String hospitalName = DatabaseConfig.getProperty("hospital.name");
+            String branchName = DatabaseConfig.getProperty("hospital.branch");
+            Font titleFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 16);
+            Font boldFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 10);
+            Font subFont = FontFactory.getFont(FontFactory.HELVETICA, 10);
+
+            document.add(new Paragraph(hospitalName + " (" + branchName + ") - LABORATORY REPORT\n", titleFont));
+            boolean allVerifiedOrReleased = !"ORDERED".equals(order.getStatus())
+                    && results.stream().noneMatch(r -> "DRAFT".equals(r.getStatus()));
+            if (!allVerifiedOrReleased || !"RELEASED".equals(order.getStatus())) {
+                document.add(new Paragraph("[DRAFT / UNVERIFIED REPORT - NOT FOR FINAL CLINICAL RELEASE]\n", boldFont));
+            }
+            document.add(new Paragraph("Order No   : " + order.getOrderNo() + " | Priority: " + order.getPriority(), boldFont));
+            document.add(new Paragraph("Patient    : " + patient.getFullName() + " (" + patient.getUhid() + ")", subFont));
+            document.add(new Paragraph("Status     : " + order.getStatus() + "\n\n", subFont));
+
+            for (LabResult r : results) {
+                document.add(new Paragraph("Test #" + r.getTestId() + " (v" + r.getVersionNo() + "): " + r.getResultValue()
+                        + (r.getUnit() != null ? " " + r.getUnit() : "")
+                        + (r.getApplicableReferenceRange() != null ? " [Ref: " + r.getApplicableReferenceRange() + "]" : "")
+                        + " | Status: " + r.getStatus(), subFont));
+                if (r.getLabComments() != null && !r.getLabComments().isBlank()) {
+                    document.add(new Paragraph("  Comment: " + r.getLabComments(), subFont));
+                }
+            }
+
+            document.close();
+            setRestrictivePermissions(outputPath, "rw-------");
+            return outputPath;
+        } catch (Exception e) {
+            throw new HmsException("Failed to generate lab report PDF.", e);
+        }
+    }
+
+    public static Path generateMedicalDischargeSummaryPdf(MedicalDischargeSummary sum, Patient patient, String doctorName) {
+        try {
+            Path dir = Paths.get("receipts");
+            Files.createDirectories(dir);
+            setRestrictivePermissions(dir, "rwx------");
+            Path outputPath = dir.resolve(sum.getSummaryNo() + ".pdf");
+
+            Document document = new Document(PageSize.A4, 36, 36, 36, 36);
+            PdfWriter.getInstance(document, new FileOutputStream(outputPath.toFile()));
+            document.open();
+
+            String hospitalName = DatabaseConfig.getProperty("hospital.name");
+            String branchName = DatabaseConfig.getProperty("hospital.branch");
+            Font titleFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 16);
+            Font boldFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 10);
+            Font subFont = FontFactory.getFont(FontFactory.HELVETICA, 10);
+
+            document.add(new Paragraph(hospitalName + " (" + branchName + ") - MEDICAL DISCHARGE SUMMARY\n", titleFont));
+            if (!"FINALIZED".equals(sum.getStatus())) {
+                document.add(new Paragraph("[STATUS: " + sum.getStatus() + "]\n", boldFont));
+            }
+            document.add(new Paragraph("Summary No     : " + sum.getSummaryNo() + " (v" + sum.getVersionNo() + ")", boldFont));
+            document.add(new Paragraph("Admission ID   : " + sum.getAdmissionId(), subFont));
+            document.add(new Paragraph("Patient        : " + patient.getFullName() + " (" + patient.getUhid() + ")", subFont));
+            document.add(new Paragraph("Treating Doc   : " + (doctorName != null ? doctorName : "Doctor #" + sum.getTreatingDoctorId()), subFont));
+            document.add(new Paragraph("Diagnoses      : " + sum.getRecordedDiagnoses(), subFont));
+            document.add(new Paragraph("Treatment      : " + sum.getTreatmentSummary(), subFont));
+            document.add(new Paragraph("Condition      : " + sum.getConditionAtDischarge(), subFont));
+            if (sum.getFollowUpInstructions() != null) {
+                document.add(new Paragraph("Follow-up      : " + sum.getFollowUpInstructions(), subFont));
+            }
+            if (sum.getWarningSigns() != null) {
+                document.add(new Paragraph("Warning Signs  : " + sum.getWarningSigns(), subFont));
+            }
+
+            document.close();
+            setRestrictivePermissions(outputPath, "rw-------");
+            return outputPath;
+        } catch (Exception e) {
+            throw new HmsException("Failed to generate medical discharge summary PDF.", e);
+        }
+    }
+
+    public static Path generateManagementReportPdf(
+            String title,
+            String period,
+            String generatedBy,
+            java.util.List<String> lines,
+            String fileName
+    ) {
+        if (fileName == null || fileName.isBlank()
+                || fileName.contains("..") || fileName.contains("/") || fileName.contains("\\")) {
+            throw new HmsException("Invalid management report filename.");
+        }
+        String cleanName = fileName.endsWith(".pdf") ? fileName : fileName + ".pdf";
+        try {
+            Path dir = Paths.get("reports");
+            Files.createDirectories(dir);
+            setRestrictivePermissions(dir, "rwx------");
+            Path outputPath = dir.resolve(cleanName).normalize();
+            if (!outputPath.startsWith(dir.normalize())) {
+                throw new HmsException("Invalid management report output path.");
+            }
+
+            Document document = new Document(PageSize.A4, 36, 36, 36, 36);
+            PdfWriter.getInstance(document, new FileOutputStream(outputPath.toFile()));
+            document.open();
+
+            String hospitalName = DatabaseConfig.getProperty("hospital.name");
+            String branchName = DatabaseConfig.getProperty("hospital.branch");
+            Font titleFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 15);
+            Font boldFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 10);
+            Font subFont = FontFactory.getFont(FontFactory.HELVETICA, 9);
+
+            document.add(new Paragraph(hospitalName + " (" + branchName + ") - " + title + "\n", titleFont));
+            document.add(new Paragraph("Period       : " + period, boldFont));
+            document.add(new Paragraph("Generated By : " + (generatedBy == null ? "System" : generatedBy), subFont));
+            document.add(new Paragraph("Generated At : " + LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd-MMM-yyyy HH:mm")) + "\n", subFont));
+            document.add(new Paragraph("------------------------------------------------------------------------", subFont));
+
+            if (lines != null) {
+                for (String line : lines) {
+                    document.add(new Paragraph(line == null ? "" : line, subFont));
+                }
+            }
+
+            document.close();
+            setRestrictivePermissions(outputPath, "rw-------");
+            return outputPath;
+        } catch (HmsException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new HmsException("Failed to generate management report PDF.", e);
+        }
     }
 }
