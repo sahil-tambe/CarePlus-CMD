@@ -1,0 +1,16 @@
+package com.hms.model;
+
+public enum StockMovementType {
+    OPENING_BALANCE,
+    PURCHASE_RECEIPT,
+    PHARMACY_SALE,
+    PATIENT_RETURN,
+    SUPPLIER_RETURN,
+    STOCK_ADJUSTMENT,
+    DAMAGE,
+    EXPIRY,
+    RECALL,
+    QUARANTINE,
+    TRANSFER_IN,
+    TRANSFER_OUT
+}

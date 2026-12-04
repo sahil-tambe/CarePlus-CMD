@@ -1,5 +1,6 @@
 package com.hms.model;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalTime;
 
@@ -14,6 +15,7 @@ public class Appointment {
     private VisitType visitType;
     private String chiefComplaint;
     private AppointmentStatus status;
+    private BigDecimal consultationFee;
 
     public int getAppointmentId() {
         return appointmentId;
@@ -93,5 +95,13 @@ public class Appointment {
 
     public void setStatus(AppointmentStatus status) {
         this.status = status;
+    }
+
+    public BigDecimal getConsultationFee() {
+        return consultationFee;
+    }
+
+    public void setConsultationFee(BigDecimal consultationFee) {
+        this.consultationFee = consultationFee;
     }
 }

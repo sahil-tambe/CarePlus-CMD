@@ -40,14 +40,44 @@ public class ConsoleMenu {
     private final DoctorRepository doctorRepository = new DoctorRepository();
     private final AppointmentRepository appointmentRepository = new AppointmentRepository();
     private final IpdRepository ipdRepository = new IpdRepository();
+    private final AuditRepository auditRepository = new AuditRepository();
+    private final DepartmentRepository departmentRepository = new DepartmentRepository();
+    private final StaffRepository staffRepository = new StaffRepository();
+    private final DoctorScheduleRepository doctorScheduleRepository = new DoctorScheduleRepository();
+    private final ServiceCatalogRepository serviceCatalogRepository = new ServiceCatalogRepository();
+    private final CashierShiftRepository cashierShiftRepository = new CashierShiftRepository();
+    private final InvoiceRepository invoiceRepository = new InvoiceRepository();
+    private final FinancialApprovalRepository financialApprovalRepository = new FinancialApprovalRepository();
+    private final PharmacyCatalogRepository pharmacyCatalogRepository = new PharmacyCatalogRepository();
+    private final ProcurementRepository procurementRepository = new ProcurementRepository();
+    private final PharmacyInventoryRepository pharmacyInventoryRepository = new PharmacyInventoryRepository();
+    private final OutstandingPaymentService outstandingPaymentService = new OutstandingPaymentService();
 
     private final AuthService authService = new AuthService(userRepository);
     private final AuditService auditService =
-            new AuditService(new AuditRepository());
+            new AuditService(auditRepository);
+    private final FinancialApprovalService financialApprovalService =
+            new FinancialApprovalService(financialApprovalRepository, invoiceRepository, authService, auditRepository);
+    private final PharmacyCatalogService pharmacyCatalogService =
+            new PharmacyCatalogService(pharmacyCatalogRepository, authService, auditRepository);
+    private final ProcurementService procurementService =
+            new ProcurementService(procurementRepository, authService, auditRepository);
+    private final PharmacyInventoryService pharmacyInventoryService =
+            new PharmacyInventoryService(pharmacyInventoryRepository, authService, auditRepository);
     private final PatientService patientService =
             new PatientService(patientRepository, authService, auditService);
+    private final DepartmentService departmentService =
+            new DepartmentService(departmentRepository, authService, auditRepository);
+    private final DoctorService doctorService =
+            new DoctorService(doctorRepository, departmentRepository, staffRepository, authService, auditRepository);
+    private final DoctorScheduleService doctorScheduleService =
+            new DoctorScheduleService(doctorScheduleRepository, doctorRepository, appointmentRepository, authService, auditRepository);
+    private final ServiceCatalogService serviceCatalogService =
+            new ServiceCatalogService(serviceCatalogRepository, authService, auditRepository);
+    private final CashierShiftService cashierShiftService =
+            new CashierShiftService(cashierShiftRepository, authService, auditRepository);
     private final AppointmentService appointmentService = new AppointmentService(appointmentRepository,
-            doctorRepository);
+            doctorRepository, doctorScheduleService);
     private final BillingService billingService = new BillingService();
     private final IpdService ipdService = new IpdService(ipdRepository, billingService);
     private final AutomationScheduler scheduler = new AutomationScheduler();
@@ -231,6 +261,16 @@ public class ConsoleMenu {
                 case "17" -> handleViewAuditLogs();
 
                 case "18" -> handlePatientManagement(user);
+
+                case "19" -> handleDoctorAndDepartmentManagement(user);
+
+                case "20" -> handleDoctorDashboard(user);
+
+                case "21" -> handleBillingManagement(user);
+
+                case "22" -> handleFinancialApprovalsMenu(user);
+
+                case "23" -> handlePharmacyManagementMenu(user);
 
                 default -> printWarning(
                         "Invalid menu option."
@@ -467,10 +507,38 @@ public class ConsoleMenu {
             return;
         }
 
+        List<Department> depts = departmentService.getDepartments(true);
+        if (!depts.isEmpty()) {
+            System.out.println("\nActive Departments (optional filter - press Enter for all):");
+            for (Department d : depts) {
+                System.out.printf("  [%d] %s (%s)%n", d.getDepartmentId(), d.getName(), d.getCode());
+            }
+            System.out.print("Filter by Department ID (or Enter for all): ");
+            String deptIn = scanner.nextLine().trim();
+            if (!deptIn.isEmpty()) {
+                int filterDeptId = Integer.parseInt(deptIn);
+                List<Doctor> filtered = doctors.stream()
+                        .filter(doc -> Integer.valueOf(filterDeptId).equals(doc.getDepartmentId())
+                                && doc.isAvailableForAppointments())
+                        .toList();
+                if (!filtered.isEmpty()) {
+                    doctors = filtered;
+                } else {
+                    printWarning("No available doctors found in selected department; showing all active doctors.");
+                }
+            }
+        }
+
         printDoctorsTable(doctors);
         int docId = promptDoctorId(doctors);
 
         LocalDate apptDate = promptDate("Appointment Date (YYYY-MM-DD, press Enter for Today): ", true);
+        List<LocalTime> availableSlots = doctorScheduleService.getAvailableSlots(user.getBranchId(), docId, apptDate);
+        if (!availableSlots.isEmpty()) {
+            System.out.println("Available slots on " + apptDate + ": "
+                    + availableSlots.stream().limit(16).map(LocalTime::toString).collect(java.util.stream.Collectors.joining(", "))
+                    + (availableSlots.size() > 16 ? " ..." : ""));
+        }
         LocalTime slotTime = promptTime("Slot Time within clinic hours 08:00 to 21:00 (HH:MM, e.g. 10:30): ");
         VisitType visitType = promptVisitType();
 
@@ -622,8 +690,9 @@ public class ConsoleMenu {
             itemIndex++;
         }
 
-        BigDecimal discount = user.getRole() == Role.ADMIN ? promptBigDecimal("Discount Amount (INR, 0 for none): ", BigDecimal.ZERO) : BigDecimal.ZERO;
-        BigDecimal waived = user.getRole() == Role.ADMIN ? promptBigDecimal("Waived Amount (INR, 0 for none): ", BigDecimal.ZERO) : BigDecimal.ZERO;
+        BigDecimal discount = BigDecimal.ZERO;
+        BigDecimal waived = BigDecimal.ZERO;
+        printInfo("Note: Discounts and waivers must be requested and approved via [22] Refunds, Discounts & Approvals.");
         BigDecimal paidNow = promptBigDecimal("Payment Received Now (INR, 0 for unpaid): ", BigDecimal.ZERO);
 
         PaymentMode mode = null;
@@ -879,11 +948,15 @@ public class ConsoleMenu {
     }
 
     private void handleMedicineCatalog() {
-        authService.requireRole(Role.ADMIN, Role.BILLING, Role.RECEPTION, Role.PHARMACIST);
-        try (Connection c = DatabaseConfig.getConnection(); PreparedStatement p = c.prepareStatement("SELECT medicine_id,name,batch_no,expiry_date,stock_qty,unit_price FROM medicines WHERE branch_id=1 ORDER BY name,expiry_date"); ResultSet r=p.executeQuery()) {
-            System.out.println("ID | Medicine | Batch | Expiry | Stock | INR");
-            while(r.next()) System.out.printf("%d | %s | %s | %s | %d | %s%n",r.getInt(1),r.getString(2),r.getString(3),r.getDate(4),r.getInt(5),r.getBigDecimal(6));
-        } catch (SQLException e) { throw new DatabaseException("Cannot load catalog.",e); }
+        authService.requirePermission(Permission.VIEW_PHARMACY_CATALOG);
+        List<Medicine> meds = pharmacyCatalogService.searchMedicines("", false);
+        System.out.println("ID | SKU | Medicine | Category | Sellable Stock | Reorder | INR | Rx");
+        for (Medicine m : meds) {
+            System.out.printf("%d | %s | %s | %s | %d | %d | %s | %s%n",
+                    m.getMedicineId(), m.getSkuCode(), m.getName(), m.getCategory(),
+                    m.getStockQty(), m.getReorderLevel(), m.getUnitPrice(),
+                    m.isPrescriptionRequired() ? "YES" : "NO");
+        }
     }
 
     private int assignedDoctor(User user) {
@@ -1972,5 +2045,1257 @@ public class ConsoleMenu {
         if (p.getState() != null) parts.add(p.getState());
         if (p.getPinCode() != null) parts.add(p.getPinCode());
         return parts.isEmpty() ? "-" : String.join(", ", parts);
+    }
+
+    // =========================================================================
+    // 19. DOCTOR & DEPARTMENT MANAGEMENT (ADMIN)
+    // =========================================================================
+    private void handleDoctorAndDepartmentManagement(User user) {
+        authService.requirePermission(Permission.MANAGE_DOCTORS);
+
+        while (true) {
+            System.out.println("\n" + "=".repeat(60));
+            System.out.println("     CAREPLUS - DOCTOR & DEPARTMENT MANAGEMENT");
+            System.out.println("=".repeat(60));
+            System.out.println("1. Manage Departments");
+            System.out.println("2. Register New Doctor");
+            System.out.println("3. View All Doctors");
+            System.out.println("4. Search Doctor");
+            System.out.println("5. View Doctor Profile");
+            System.out.println("6. Update Doctor Details");
+            System.out.println("7. Manage Doctor Schedule");
+            System.out.println("8. Manage Doctor Leave");
+            System.out.println("9. Check Doctor Availability");
+            System.out.println("10. Update Consultation Fee");
+            System.out.println("11. Activate Doctor");
+            System.out.println("12. Deactivate Doctor");
+            System.out.println("0. Back to Main Menu");
+            System.out.print("\nEnter your choice: ");
+
+            String choice = scanner.nextLine().trim();
+            try {
+                switch (choice) {
+                    case "1" -> handleDepartmentSubmenu();
+                    case "2" -> handleRegisterDoctor();
+                    case "3" -> printDoctorsTable(doctorService.getAllDoctors(false));
+                    case "4" -> {
+                        String kw = promptNonEmptyString("Search Doctor (ID, Name, Specialization, or Department): ");
+                        List<Doctor> matches = doctorService.searchDoctors(kw);
+                        if (matches.isEmpty()) {
+                            printWarning("No matching doctors found.");
+                        } else {
+                            printDoctorsTable(matches);
+                        }
+                    }
+                    case "5" -> printDoctorProfile(doctorService.getDoctorById(
+                            promptInt("Doctor ID: ", 1, Integer.MAX_VALUE)));
+                    case "6" -> handleUpdateDoctorDetails();
+                    case "7" -> handleManageDoctorSchedule();
+                    case "8" -> handleManageDoctorLeave(user);
+                    case "9" -> handleCheckDoctorAvailability(user);
+                    case "10" -> handleUpdateDoctorFee();
+                    case "11" -> {
+                        int id = promptInt("Doctor ID to Activate: ", 1, Integer.MAX_VALUE);
+                        if (confirmStaffAction()) {
+                            doctorService.setDoctorActiveStatus(id, true);
+                            printSuccess("Doctor activated (employee account synchronized).");
+                        }
+                    }
+                    case "12" -> {
+                        int id = promptInt("Doctor ID to Deactivate: ", 1, Integer.MAX_VALUE);
+                        if (confirmStaffAction()) {
+                            doctorService.setDoctorActiveStatus(id, false);
+                            printSuccess("Doctor deactivated (employee account synchronized).");
+                        }
+                    }
+                    case "0" -> {
+                        return;
+                    }
+                    default -> printWarning("Invalid menu option.");
+                }
+            } catch (CancelOperationException ce) {
+                printInfo("Operation cancelled.");
+            } catch (ValidationException ve) {
+                printWarning("Validation Error: " + ve.getMessage());
+            } catch (HmsException he) {
+                printError("Action Failed: " + he.getMessage());
+            }
+        }
+    }
+
+    private void handleDepartmentSubmenu() {
+        authService.requirePermission(Permission.MANAGE_DEPARTMENTS);
+        while (true) {
+            System.out.println("\n--- DEPARTMENT MANAGEMENT ---");
+            System.out.println("1. View All Departments");
+            System.out.println("2. Search Department");
+            System.out.println("3. Create Department");
+            System.out.println("4. Update Department");
+            System.out.println("5. Activate Department");
+            System.out.println("6. Deactivate Department");
+            System.out.println("0. Back");
+            System.out.print("Choice: ");
+
+            String c = scanner.nextLine().trim();
+            switch (c) {
+                case "1" -> printDepartmentsTable(departmentService.getDepartments(false));
+                case "2" -> {
+                    String kw = promptNonEmptyString("Search Department (Code or Name): ");
+                    printDepartmentsTable(departmentService.searchDepartments(kw));
+                }
+                case "3" -> {
+                    String code = promptNonEmptyString("Department Code (e.g. CARD): ");
+                    String name = promptNonEmptyString("Department Name (e.g. Cardiology): ");
+                    System.out.print("Description (optional): ");
+                    String desc = scanner.nextLine().trim();
+                    Department created = departmentService.createDepartment(code, name, desc);
+                    printSuccess("Department created: " + created.getName() + " [" + created.getCode() + "]");
+                }
+                case "4" -> {
+                    int id = promptInt("Department ID: ", 1, Integer.MAX_VALUE);
+                    String code = promptNonEmptyString("New Department Code: ");
+                    String name = promptNonEmptyString("New Department Name: ");
+                    System.out.print("Description (optional): ");
+                    String desc = scanner.nextLine().trim();
+                    departmentService.updateDepartment(id, code, name, desc);
+                    printSuccess("Department updated.");
+                }
+                case "5" -> {
+                    int id = promptInt("Department ID to Activate: ", 1, Integer.MAX_VALUE);
+                    departmentService.setDepartmentActiveStatus(id, true);
+                    printSuccess("Department activated.");
+                }
+                case "6" -> {
+                    int id = promptInt("Department ID to Deactivate: ", 1, Integer.MAX_VALUE);
+                    departmentService.setDepartmentActiveStatus(id, false);
+                    printSuccess("Department deactivated.");
+                }
+                case "0" -> {
+                    return;
+                }
+                default -> printWarning("Invalid option.");
+            }
+        }
+    }
+
+    private void printDepartmentsTable(List<Department> list) {
+        if (list.isEmpty()) {
+            printInfo("No departments found.");
+            return;
+        }
+        System.out.println("-".repeat(70));
+        for (Department d : list) {
+            System.out.printf("ID=%d | Code=%-8s | Name=%-22s | Active=%s%n",
+                    d.getDepartmentId(), d.getCode(), d.getName(), d.isActive() ? "YES" : "NO");
+        }
+        System.out.println("-".repeat(70));
+    }
+
+    private void handleRegisterDoctor() {
+        System.out.println("\n--- REGISTER NEW DOCTOR ---");
+        String username = promptNonEmptyString("Login Username: ");
+        String tempPass = readSecurePassword("Temporary Password: ");
+        String confirmPass = readSecurePassword("Confirm Temporary Password: ");
+
+        Doctor d = new Doctor();
+        d.setFullName(promptNonEmptyString("Full Name (e.g. Dr. Kavita Rao): "));
+        printDepartmentsTable(departmentService.getDepartments(true));
+        System.out.print("Department ID (optional - press Enter to skip): ");
+        String deptIn = scanner.nextLine().trim();
+        if (!deptIn.isEmpty()) {
+            d.setDepartmentId(Integer.parseInt(deptIn));
+        }
+        d.setSpecialization(promptNonEmptyString("Specialization: "));
+        System.out.print("Qualification (e.g. MBBS, MD): ");
+        d.setQualification(scanner.nextLine().trim());
+        System.out.print("Medical Registration No (optional): ");
+        d.setRegistrationNo(scanner.nextLine().trim());
+        System.out.print("Registration Council/Authority (required if reg no provided): ");
+        d.setRegistrationCouncil(scanner.nextLine().trim());
+        d.setExperienceYears(promptInt("Years of Experience (0-80): ", 0, 80));
+        System.out.print("Contact Mobile (10 digits, optional): ");
+        d.setContactPhone(scanner.nextLine().trim());
+        System.out.print("Email (optional): ");
+        d.setEmail(scanner.nextLine().trim());
+        d.setNewVisitFee(promptBigDecimal("New Visit Consultation Fee (INR): ", BigDecimal.ZERO));
+        d.setFollowupFee(promptBigDecimal("Follow-up Consultation Fee (INR): ", BigDecimal.ZERO));
+        System.out.print("OPD Room No (e.g. OPD-3, optional): ");
+        d.setRoomNo(scanner.nextLine().trim());
+        System.out.print("Employment Type (FULL_TIME / VISITING / CONSULTANT, Enter for FULL_TIME): ");
+        String empType = scanner.nextLine().trim();
+        d.setEmploymentType(empType.isEmpty() ? "FULL_TIME" : empType);
+
+        if (!confirmStaffAction()) {
+            return;
+        }
+        Doctor saved = doctorService.registerDoctor(username, tempPass, confirmPass, d);
+        printSuccess("Doctor registered atomically! Doctor ID: " + saved.getDoctorId() + ", User ID: " + saved.getUserId());
+    }
+
+    private void printDoctorProfile(Doctor d) {
+        System.out.println("\n" + "-".repeat(60));
+        System.out.println("  DOCTOR PROFILE");
+        System.out.println("-".repeat(60));
+        System.out.println("Doctor ID      : " + d.getDoctorId());
+        System.out.println("Linked User ID : " + (d.getUserId() == null ? "Not linked" : d.getUserId()));
+        System.out.println("Full Name      : " + d.getFullName());
+        System.out.println("Department     : " + (d.getDepartmentName() == null ? "-" : d.getDepartmentName()));
+        System.out.println("Specialization : " + d.getSpecialization());
+        System.out.println("Qualification  : " + (d.getQualification() == null ? "-" : d.getQualification()));
+        System.out.println("Reg No/Council : " + (d.getRegistrationNo() == null ? "-" : d.getRegistrationNo() + " (" + d.getRegistrationCouncil() + ")"));
+        System.out.println("Experience     : " + d.getExperienceYears() + " years");
+        System.out.println("Fees (New/Fup) : INR " + d.getNewVisitFee() + " / INR " + d.getFollowupFee());
+        System.out.println("OPD Room       : " + (d.getRoomNo() == null ? "-" : d.getRoomNo()));
+        System.out.println("Employment     : " + d.getEmploymentType());
+        System.out.println("Status         : " + (d.isActive() ? "ACTIVE" : "INACTIVE")
+                + " | Accepting Appointments: " + (d.isAvailableForAppointments() ? "YES" : "NO"));
+        System.out.println("-".repeat(60));
+    }
+
+    private void handleUpdateDoctorDetails() {
+        int id = promptInt("Doctor ID to Update: ", 1, Integer.MAX_VALUE);
+        Doctor d = doctorService.getDoctorById(id);
+        java.time.OffsetDateTime expected = d.getUpdatedAt();
+
+        System.out.print("Full Name [" + d.getFullName() + "]: ");
+        String name = scanner.nextLine().trim();
+        if (!name.isEmpty()) d.setFullName(name);
+
+        System.out.print("Specialization [" + d.getSpecialization() + "]: ");
+        String spec = scanner.nextLine().trim();
+        if (!spec.isEmpty()) d.setSpecialization(spec);
+
+        System.out.print("Department ID [" + (d.getDepartmentId() == null ? "" : d.getDepartmentId()) + "]: ");
+        String deptIn = scanner.nextLine().trim();
+        if (!deptIn.isEmpty()) d.setDepartmentId(Integer.parseInt(deptIn));
+
+        System.out.print("OPD Room [" + (d.getRoomNo() == null ? "" : d.getRoomNo()) + "]: ");
+        String room = scanner.nextLine().trim();
+        if (!room.isEmpty()) d.setRoomNo(room);
+
+        System.out.print("Accepting Appointments (yes/no) [" + (d.isAvailableForAppointments() ? "yes" : "no") + "]: ");
+        String avail = scanner.nextLine().trim();
+        if ("yes".equalsIgnoreCase(avail)) d.setAvailableForAppointments(true);
+        else if ("no".equalsIgnoreCase(avail)) d.setAvailableForAppointments(false);
+
+        if (!confirmStaffAction()) return;
+        doctorService.updateDoctorProfile(d, expected);
+        printSuccess("Doctor profile updated.");
+    }
+
+    private void handleUpdateDoctorFee() {
+        int id = promptInt("Doctor ID: ", 1, Integer.MAX_VALUE);
+        BigDecimal newFee = promptBigDecimal("New Visit Fee (INR): ", BigDecimal.ZERO);
+        BigDecimal fupFee = promptBigDecimal("Follow-up Fee (INR): ", BigDecimal.ZERO);
+        if (!confirmStaffAction()) return;
+        doctorService.updateConsultationFee(id, newFee, fupFee);
+        printSuccess("Consultation fees updated (historical invoices remain unchanged).");
+    }
+
+    private void handleManageDoctorSchedule() {
+        int id = promptInt("Doctor ID: ", 1, Integer.MAX_VALUE);
+        List<DoctorSchedule> existing = doctorScheduleService.getSchedulesForDoctor(id);
+        System.out.println("\nExisting Schedules:");
+        for (DoctorSchedule s : existing) {
+            System.out.printf("  ID=%d | %s | %s-%s | %d min | Max %d | Active=%s%n",
+                    s.getScheduleId(), s.getDayOfWeek(), s.getStartTime(), s.getEndTime(),
+                    s.getSlotDurationMinutes(), s.getMaxAppointments(), s.isActive() ? "YES" : "NO");
+        }
+        System.out.println("1. Add Weekly Session  2. Deactivate Session  0. Back");
+        String c = scanner.nextLine().trim();
+        if ("1".equals(c)) {
+            DoctorSchedule s = new DoctorSchedule();
+            s.setDoctorId(id);
+            s.setDayOfWeek(java.time.DayOfWeek.valueOf(
+                    promptNonEmptyString("Day of Week (e.g. MONDAY): ").toUpperCase(java.util.Locale.ROOT)));
+            s.setStartTime(promptTime("Session Start (HH:MM): "));
+            s.setEndTime(promptTime("Session End (HH:MM): "));
+            s.setSlotDurationMinutes(promptInt("Slot Duration Minutes (5-120): ", 5, 120));
+            s.setMaxAppointments(promptInt("Max Appointments (1-200): ", 1, 200));
+            doctorScheduleService.createSchedule(s);
+            printSuccess("Doctor schedule saved.");
+        } else if ("2".equals(c)) {
+            int sid = promptInt("Schedule ID to Deactivate: ", 1, Integer.MAX_VALUE);
+            doctorScheduleService.deactivateSchedule(sid);
+            printSuccess("Schedule deactivated.");
+        }
+    }
+
+    private void handleManageDoctorLeave(User user) {
+        int id = promptInt("Doctor ID: ", 1, Integer.MAX_VALUE);
+        List<DoctorLeave> leaves = doctorScheduleService.getLeavesForDoctor(id);
+        for (DoctorLeave l : leaves) {
+            System.out.printf("  Leave ID=%d | %s to %s | FullDay=%s | Status=%s%n",
+                    l.getLeaveId(), l.getLeaveStartDate(), l.getLeaveEndDate(), l.isFullDay(), l.getStatus());
+        }
+        System.out.println("1. Add Leave  2. Cancel Leave  0. Back");
+        String c = scanner.nextLine().trim();
+        if ("1".equals(c)) {
+            DoctorLeave l = new DoctorLeave();
+            l.setDoctorId(id);
+            l.setLeaveStartDate(promptDate("Leave Start Date (YYYY-MM-DD): ", false));
+            l.setLeaveEndDate(promptDate("Leave End Date (YYYY-MM-DD): ", false));
+            System.out.print("Full-day leave? (yes/no): ");
+            boolean full = !"no".equalsIgnoreCase(scanner.nextLine().trim());
+            l.setFullDay(full);
+            if (!full) {
+                l.setStartTime(promptTime("Unavailable From (HH:MM): "));
+                l.setEndTime(promptTime("Unavailable Until (HH:MM): "));
+            }
+            List<Appointment> affected = doctorScheduleService.getAffectedAppointmentsForLeave(
+                    user.getBranchId(), id, l.getLeaveStartDate(), l.getLeaveEndDate());
+            if (!affected.isEmpty()) {
+                printWarning(affected.size() + " existing appointment(s) fall within this leave window and may need rescheduling.");
+            }
+            doctorScheduleService.addLeave(l);
+            printSuccess("Doctor leave recorded.");
+        } else if ("2".equals(c)) {
+            int lid = promptInt("Leave ID to Cancel: ", 1, Integer.MAX_VALUE);
+            doctorScheduleService.cancelLeave(lid);
+            printSuccess("Doctor leave cancelled.");
+        }
+    }
+
+    private void handleCheckDoctorAvailability(User user) {
+        int id = promptInt("Doctor ID: ", 1, Integer.MAX_VALUE);
+        LocalDate date = promptDate("Date (YYYY-MM-DD, Enter for Today): ", true);
+        List<LocalTime> slots = doctorScheduleService.getAvailableSlots(user.getBranchId(), id, date);
+        if (slots.isEmpty()) {
+            printWarning("No available slots for Doctor ID " + id + " on " + date + ".");
+        } else {
+            printInfo("Available slots on " + date + ": " + slots);
+        }
+    }
+
+    // =========================================================================
+    // 20. DOCTOR DASHBOARD
+    // =========================================================================
+    private void handleDoctorDashboard(User user) {
+        authService.requirePermission(Permission.VIEW_DOCTOR_DASHBOARD);
+        Doctor doc = doctorService.getDoctorForUser(user.getBranchId(), user.getUserId());
+
+        System.out.println("\n" + "=".repeat(60));
+        System.out.println("  DOCTOR DASHBOARD | " + doc.getFullName()
+                + (doc.getDepartmentName() == null ? "" : " (" + doc.getDepartmentName() + ")"));
+        System.out.println("=".repeat(60));
+
+        LocalDate today = LocalDate.now(DoctorScheduleService.HOSPITAL_ZONE);
+        List<Appointment> todayAppts = doctorScheduleService.getDoctorAppointments(
+                user.getBranchId(), doc.getDoctorId(), today);
+
+        System.out.println("Today's Appointments (" + today + "): " + todayAppts.size());
+        for (Appointment a : todayAppts) {
+            System.out.printf("  Token %-3d | %s | Patient ID %-4d | %-10s | %s%n",
+                    a.getTokenNo(), a.getSlotTime(), a.getPatientId(), a.getVisitType(), a.getStatus());
+        }
+
+        List<DoctorSchedule> schedules = doctorScheduleService.getSchedulesForDoctor(doc.getDoctorId());
+        System.out.println("\nMy Active Work Schedule:");
+        if (schedules.isEmpty()) {
+            System.out.println("  No weekly sessions configured.");
+        } else {
+            for (DoctorSchedule s : schedules) {
+                if (s.isActive()) {
+                    System.out.printf("  %s: %s - %s (slot %d min, cap %d)%n",
+                            s.getDayOfWeek(), s.getStartTime(), s.getEndTime(),
+                            s.getSlotDurationMinutes(), s.getMaxAppointments());
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // 21. BILLING & PAYMENT MANAGEMENT
+    // =========================================================================
+    private void handleBillingManagement(User user) {
+        authService.requirePermission(Permission.CREATE_INVOICE);
+
+        while (true) {
+            System.out.println("\n" + "=".repeat(64));
+            System.out.println("          CAREPLUS - BILLING & PAYMENT MANAGEMENT");
+            System.out.println("=".repeat(64));
+            System.out.println(" 1. Create Appointment Consultation Invoice");
+            System.out.println(" 2. Create Multi-item Hospital Invoice");
+            System.out.println(" 3. View Invoice Details");
+            System.out.println(" 4. Search Invoices");
+            System.out.println(" 5. Record Payment (Single or Split)");
+            System.out.println(" 6. Collect Outstanding Payment");
+            System.out.println(" 7. View Patient Payment History");
+            System.out.println(" 8. View Unpaid & Partially Paid Invoices (Aging)");
+            System.out.println(" 9. Print or Reprint Invoice");
+            System.out.println("10. Print or Reprint Payment Receipt");
+            System.out.println("11. Manage Hospital Service Catalog");
+            System.out.println("12. Open Cashier Shift");
+            System.out.println("13. View Cashier Shift Summary");
+            System.out.println("14. Close Cashier Shift");
+            System.out.println("15. View Daily / Date-Range Collection Summary");
+            System.out.println(" 0. Back to Main Menu");
+            System.out.print("\nEnter your choice: ");
+
+            String choice = scanner.nextLine().trim();
+            try {
+                switch (choice) {
+                    case "1" -> handleAppointmentConsultationBilling(user);
+                    case "2" -> handleBilling(user);
+                    case "3" -> handleViewInvoiceDetails();
+                    case "4" -> handleSearchInvoicesMenu();
+                    case "5", "6" -> handleRecordSplitOrOutstandingPayment(user);
+                    case "7" -> handleViewPatientPayments();
+                    case "8" -> handleViewOutstandingAging();
+                    case "9" -> handleReprintInvoice(user);
+                    case "10" -> handleReprintPaymentReceipt(user);
+                    case "11" -> handleServiceCatalogMenu();
+                    case "12" -> {
+                        BigDecimal opening = promptBigDecimal("Opening Cash Balance (INR): ", BigDecimal.ZERO);
+                        CashierShift s = cashierShiftService.openShift(opening);
+                        printSuccess("Cashier shift #" + s.getShiftId() + " opened with INR " + s.getOpeningCash());
+                    }
+                    case "13" -> {
+                        var opt = cashierShiftService.getMyOpenShift();
+                        if (opt.isEmpty()) {
+                            printInfo("You have no open cashier shift.");
+                        } else {
+                            CashierShift s = opt.get();
+                            System.out.println("Shift #" + s.getShiftId() + " | Opened: " + s.getOpenedAt()
+                                    + " | Opening Cash: INR " + s.getOpeningCash());
+                            System.out.println("Collections by mode: " + cashierShiftService.getShiftPaymentBreakdown(s.getShiftId()));
+                            System.out.println("Refunds by mode    : " + cashierShiftRepository.summarizeShiftRefunds(s.getShiftId()));
+                        }
+                    }
+                    case "14" -> {
+                        BigDecimal actual = promptBigDecimal("Actual Counted Physical Cash (INR): ", BigDecimal.ZERO);
+                        System.out.print("Shift Closing Notes (optional): ");
+                        String notes = scanner.nextLine().trim();
+                        CashierShift closed = cashierShiftService.closeMyShift(actual, notes);
+                        printSuccess("Shift #" + closed.getShiftId() + " closed. Expected Cash: INR "
+                                + closed.getExpectedCash() + " | Actual: INR " + closed.getActualCash()
+                                + " | Difference: INR " + closed.getCashDifference());
+                    }
+                    case "15" -> handleFinancialReportSummary();
+                    case "0" -> {
+                        return;
+                    }
+                    default -> printWarning("Invalid menu option.");
+                }
+            } catch (CancelOperationException ce) {
+                printInfo("Operation cancelled.");
+            } catch (ValidationException | ResourceNotFoundException ve) {
+                printWarning(ve.getMessage());
+            } catch (HmsException he) {
+                printError("Billing Error: " + he.getMessage());
+            }
+        }
+    }
+
+    private void handleAppointmentConsultationBilling(User user) {
+        authService.requirePermission(Permission.NON_PHARMACY_BILLING);
+        int apptId = promptInt("Appointment ID: ", 1, Integer.MAX_VALUE);
+        BigDecimal pay = promptBigDecimal("Initial Payment Amount (INR, 0 for Unpaid): ", BigDecimal.ZERO);
+        PaymentMode mode = null;
+        String ref = null;
+        if (pay.signum() > 0) {
+            mode = promptPaymentMode();
+            if (mode == PaymentMode.UPI || mode == PaymentMode.CARD || mode == PaymentMode.DEBIT_CARD
+                    || mode == PaymentMode.CREDIT_CARD || mode == PaymentMode.BANK_TRANSFER) {
+                ref = promptNonEmptyString("Payment Reference / UTR: ");
+            }
+        }
+        Invoice inv = billingService.createAppointmentConsultationInvoice(
+                user.getBranchId(), apptId, pay, mode, ref, user.getUserId());
+        printSuccess("Consultation Invoice Created: " + inv.getInvoiceNo()
+                + " | Total: INR " + inv.getTotalAmount() + " | Due: INR " + inv.getBalanceDue());
+    }
+
+    private void handleViewInvoiceDetails() {
+        authService.requirePermission(Permission.VIEW_INVOICE);
+        String invNo = promptNonEmptyString("Invoice Number: ");
+        Invoice inv = invoiceRepository.findByNumber(invNo);
+        System.out.println("\nInvoice: " + inv.getInvoiceNo() + " | Status: " + inv.getStatus()
+                + " | Total: INR " + inv.getTotalAmount() + " | Paid: INR " + inv.getPaidAmount()
+                + " | Due: INR " + inv.getBalanceDue());
+        for (InvoiceItem item : inv.getItems()) {
+            System.out.printf("  - %-35s [%s] Qty=%d x %s = %s%n",
+                    item.getDescription(), item.getItemType(), item.getQuantity(),
+                    item.getUnitPrice(), item.getLineTotal());
+        }
+    }
+
+    private void handleSearchInvoicesMenu() {
+        authService.requirePermission(Permission.VIEW_INVOICE);
+        System.out.print("Search Invoice No, Patient Name, or UHID (Enter for recent): ");
+        String kw = scanner.nextLine().trim();
+        List<Invoice> results = invoiceRepository.searchInvoices(kw, null, null, 25);
+        if (results.isEmpty()) {
+            printInfo("No matching invoices found.");
+            return;
+        }
+        for (Invoice i : results) {
+            System.out.printf("  %s | PatientID=%d | Total=INR %s | Paid=INR %s | Due=INR %s | %s%n",
+                    i.getInvoiceNo(), i.getPatientId(), i.getTotalAmount(), i.getPaidAmount(),
+                    i.getBalanceDue(), i.getStatus());
+        }
+    }
+
+    private void handleRecordSplitOrOutstandingPayment(User user) {
+        authService.requirePermission(Permission.COLLECT_OUTSTANDING_PAYMENT);
+        String invNo = promptNonEmptyString("Invoice Number: ");
+        List<OutstandingPaymentService.SplitPaymentRequest> parts = new ArrayList<>();
+        while (true) {
+            BigDecimal amt = promptBigDecimal("Payment Amount (INR): ", new BigDecimal("0.01"));
+            PaymentMode mode = promptPaymentMode();
+            String ref = null;
+            if (mode == PaymentMode.UPI) {
+                ref = promptNonEmptyString("Bank-confirmed UPI Reference / UTR: ");
+            } else if (mode != PaymentMode.CASH) {
+                System.out.print("Reference / Auth Code (optional): ");
+                ref = scanner.nextLine().trim();
+            }
+            parts.add(new OutstandingPaymentService.SplitPaymentRequest(amt, mode, ref));
+            System.out.print("Add another payment split for this invoice? (yes/no): ");
+            if (!"yes".equalsIgnoreCase(scanner.nextLine().trim())) {
+                break;
+            }
+        }
+        List<PaymentRecord> saved = outstandingPaymentService.recordSplitPayments(
+                user.getBranchId(), invNo, parts, user.getUserId());
+        for (PaymentRecord pr : saved) {
+            printSuccess("Recorded " + pr.getPaymentMode() + " INR " + pr.getAmount()
+                    + " | Receipt: " + pr.getReceiptNo());
+        }
+    }
+
+    private void handleViewPatientPayments() {
+        authService.requirePermission(Permission.VIEW_INVOICE);
+        String invNo = promptNonEmptyString("Invoice Number: ");
+        Invoice inv = invoiceRepository.findByNumber(invNo);
+        List<PaymentRecord> payments = invoiceRepository.findPaymentsByInvoice(inv.getInvoiceId());
+        if (payments.isEmpty()) {
+            printInfo("No payments recorded for invoice " + invNo);
+            return;
+        }
+        for (PaymentRecord p : payments) {
+            System.out.printf("  %s | INR %s | %s | Ref=%s | Status=%s | %s%n",
+                    p.getReceiptNo(), p.getAmount(), p.getPaymentMode(),
+                    p.getReferenceNo() == null ? "-" : p.getReferenceNo(),
+                    p.getVerificationStatus(), p.getCreatedAt());
+        }
+    }
+
+    private void handleViewOutstandingAging() {
+        authService.requirePermission(Permission.VIEW_INVOICE);
+        List<Invoice> list = invoiceRepository.findOutstandingAll(null, null, 50);
+        if (list.isEmpty()) {
+            printInfo("No unpaid or partially paid invoices found.");
+            return;
+        }
+        LocalDate today = LocalDate.now();
+        for (Invoice i : list) {
+            long days = i.getCreatedAt() == null ? 0
+                    : java.time.temporal.ChronoUnit.DAYS.between(i.getCreatedAt().toLocalDate(), today);
+            String bucket = days <= 7 ? "0-7 days" : days <= 30 ? "8-30 days" : days <= 60 ? "31-60 days" : ">60 days";
+            System.out.printf("  %s | PatientID=%d | Due=INR %s | %s | Age=%s (%d d)%n",
+                    i.getInvoiceNo(), i.getPatientId(), i.getBalanceDue(), i.getStatus(), bucket, days);
+        }
+    }
+
+    private void handleReprintInvoice(User user) {
+        authService.requirePermission(Permission.VIEW_INVOICE);
+        String invNo = promptNonEmptyString("Invoice Number to Print/Reprint: ");
+        Invoice inv = invoiceRepository.findByNumber(invNo);
+        Patient pt = patientService.findById(inv.getPatientId());
+        Path pdf = PdfReceiptGenerator.generateInvoicePdf(inv, pt, user.getFullName());
+        try {
+            auditService.record(user, AuditAction.INVOICE_REPRINTED, "INVOICE", invNo, AuditOutcome.SUCCESS);
+        } catch (RuntimeException ignored) {
+        }
+        printSuccess("Invoice PDF generated (no duplicate payment created): " + pdf.toAbsolutePath());
+    }
+
+    private void handleReprintPaymentReceipt(User user) {
+        authService.requirePermission(Permission.VIEW_INVOICE);
+        String rcptNo = promptNonEmptyString("Receipt Number (e.g. RCPT-...): ");
+        PaymentRecord pr = invoiceRepository.findPaymentByReceiptNo(rcptNo)
+                .orElseThrow(() -> new ResourceNotFoundException("Payment receipt not found: " + rcptNo));
+        Invoice inv = invoiceRepository.findByNumber(pr.getInvoiceNo());
+        Patient pt = patientService.findById(inv.getPatientId());
+        Path pdf = PdfReceiptGenerator.generatePaymentReceiptPdf(pr, inv, pt);
+        try {
+            auditService.record(user, AuditAction.RECEIPT_REPRINTED, "PAYMENT", rcptNo, AuditOutcome.SUCCESS);
+        } catch (RuntimeException ignored) {
+        }
+        printSuccess("Payment Receipt PDF generated: " + pdf.toAbsolutePath());
+    }
+
+    private void handleServiceCatalogMenu() {
+        while (true) {
+            System.out.println("\n--- HOSPITAL SERVICE CATALOG ---");
+            System.out.println("1. View Active Services  2. Search Services  3. Add Service (Admin)  4. Update Price (Admin)  5. Toggle Status (Admin)  0. Back");
+            System.out.print("Choice: ");
+            String c = scanner.nextLine().trim();
+            switch (c) {
+                case "1" -> {
+                    for (HospitalService s : serviceCatalogService.getServices(true)) {
+                        System.out.printf("  ID=%d | %-10s | %-28s | %-15s | INR %s (Tax %s%%)%n",
+                                s.getServiceId(), s.getServiceCode(), s.getServiceName(),
+                                s.getCategory(), s.getStandardPrice(), s.getTaxRatePercent());
+                    }
+                }
+                case "2" -> {
+                    String kw = promptNonEmptyString("Search Service (Code, Name, Category): ");
+                    for (HospitalService s : serviceCatalogService.searchServices(kw)) {
+                        System.out.printf("  ID=%d | %-10s | %-28s | INR %s%n",
+                                s.getServiceId(), s.getServiceCode(), s.getServiceName(), s.getStandardPrice());
+                    }
+                }
+                case "3" -> {
+                    String code = promptNonEmptyString("Service Code (e.g. LAB-CBC): ");
+                    String name = promptNonEmptyString("Service Name: ");
+                    String cat = promptNonEmptyString("Category (e.g. LABORATORY, RADIOLOGY, PROCEDURE): ");
+                    System.out.print("Description (optional): ");
+                    String desc = scanner.nextLine().trim();
+                    BigDecimal price = promptBigDecimal("Standard Price (INR): ", BigDecimal.ZERO);
+                    BigDecimal tax = promptBigDecimal("Tax Rate % (0 for exempt/none): ", BigDecimal.ZERO);
+                    HospitalService created = serviceCatalogService.createService(code, name, cat, desc, price, tax, null);
+                    printSuccess("Service created: " + created.getServiceName() + " [" + created.getServiceCode() + "]");
+                }
+                case "4" -> {
+                    int id = promptInt("Service ID: ", 1, Integer.MAX_VALUE);
+                    BigDecimal price = promptBigDecimal("New Standard Price (INR): ", BigDecimal.ZERO);
+                    BigDecimal tax = promptBigDecimal("New Tax Rate %: ", BigDecimal.ZERO);
+                    serviceCatalogService.updateServicePrice(id, price, tax);
+                    printSuccess("Future service price updated (historical invoices preserved).");
+                }
+                case "5" -> {
+                    int id = promptInt("Service ID: ", 1, Integer.MAX_VALUE);
+                    System.out.print("Activate or Deactivate? (activate/deactivate): ");
+                    boolean active = "activate".equalsIgnoreCase(scanner.nextLine().trim());
+                    serviceCatalogService.setServiceActiveStatus(id, active);
+                    printSuccess("Service status updated.");
+                }
+                case "0" -> {
+                    return;
+                }
+                default -> printWarning("Invalid option.");
+            }
+        }
+    }
+
+    private void handleFinancialReportSummary() {
+        authService.requirePermission(Permission.VIEW_FINANCIAL_REPORTS);
+        LocalDate from = promptDate("From Date (YYYY-MM-DD, Enter for Today): ", true);
+        LocalDate to = promptDate("To Date (YYYY-MM-DD, Enter for Today): ", true);
+        FinancialReportSummary rep = invoiceRepository.generateFinancialReport(1, from, to);
+
+        System.out.println("\n" + "=".repeat(60));
+        System.out.println("  FINANCIAL SUMMARY (" + from + " to " + to + ")");
+        System.out.println("=".repeat(60));
+        System.out.println("Gross Finalized Billed : INR " + rep.grossBilled());
+        System.out.println("Authorized Discounts   : INR " + rep.totalDiscounts());
+        System.out.println("Authorized Waivers     : INR " + rep.totalWaived());
+        System.out.println("Credit Notes Applied   : INR " + rep.totalCreditNotes());
+        System.out.println("Cancelled Invoices Amt : INR " + rep.cancelledAmount());
+        System.out.println("Net Finalized Billed   : INR " + rep.netBilled());
+        System.out.println("Gross Collected        : INR " + rep.totalCollected());
+        System.out.println("Verified Refunds       : INR " + rep.totalRefunds());
+        System.out.println("Net Collections        : INR " + rep.netCollections());
+        System.out.println("Outstanding Balance    : INR " + rep.totalOutstanding());
+        System.out.println("By Payment Method      : " + rep.collectionsByMethod());
+        System.out.println("Refunds By Method      : " + rep.refundsByMethod());
+        System.out.println("By Category (Billed)   : " + rep.collectionsByCategory());
+        System.out.println("By Department (Paid)   : " + rep.collectionsByDepartment());
+    }
+
+    private void handleFinancialApprovalsMenu(User user) {
+        authService.requirePermission(Permission.REQUEST_FINANCIAL_ADJUSTMENT);
+        while (true) {
+            try {
+                System.out.println("\n" + "=".repeat(64));
+                System.out.println("  REFUNDS, DISCOUNTS & FINANCIAL APPROVALS");
+                System.out.println("=".repeat(64));
+                System.out.println("  [1]  Request Percentage Discount");
+                System.out.println("  [2]  Request Fixed Discount");
+                System.out.println("  [3]  Request Payment Refund (Full / Partial)");
+                System.out.println("  [4]  Request Invoice Cancellation (Unpaid Only)");
+                System.out.println("  [5]  Request Credit Note / Financial Adjustment");
+                System.out.println("  [6]  View My Approval Requests");
+                System.out.println("  [7]  View Pending Approval Requests (Approvers)");
+                System.out.println("  [8]  Approve Request (Approvers)");
+                System.out.println("  [9]  Reject Request (Approvers)");
+                System.out.println("  [10] Execute Approved Request");
+                System.out.println("  [11] View Refund History & Reprint Refund Receipt PDF");
+                System.out.println("  [12] View Credit Notes & Reprint Credit Note PDF");
+                System.out.println("  [13] Configure Discount Policy (Admin)");
+                System.out.println("  [0]  Back to Main Menu");
+                System.out.println("-".repeat(64));
+                System.out.print("Select Option: ");
+                if (!scanner.hasNextLine()) return;
+                String choice = scanner.nextLine().trim();
+
+                switch (choice) {
+                    case "1" -> {
+                        String invNo = promptNonEmptyString("Invoice Number (e.g., INV-...): ");
+                        BigDecimal pct = promptBigDecimal("Discount Percentage (e.g., 5.00): ", BigDecimal.ZERO);
+                        String reason = promptNonEmptyString("Reason for Discount: ");
+                        FinancialApprovalRequest req = financialApprovalService.requestPercentageDiscount(invNo, pct, reason);
+                        printSuccess("Request #" + req.getRequestId() + " submitted [" + req.getStatus() + "] for INR " + req.getRequestedAmount());
+                    }
+                    case "2" -> {
+                        String invNo = promptNonEmptyString("Invoice Number: ");
+                        BigDecimal amt = promptBigDecimal("Fixed Discount Amount (INR): ", BigDecimal.ZERO);
+                        String reason = promptNonEmptyString("Reason for Discount: ");
+                        FinancialApprovalRequest req = financialApprovalService.requestFixedDiscount(invNo, amt, reason);
+                        printSuccess("Request #" + req.getRequestId() + " submitted [" + req.getStatus() + "] for INR " + req.getRequestedAmount());
+                    }
+                    case "3" -> {
+                        String invNo = promptNonEmptyString("Invoice Number: ");
+                        Invoice inv = invoiceRepository.findByNumber(invNo);
+                        List<PaymentRecord> payments = invoiceRepository.findPaymentsByInvoice(inv.getInvoiceId());
+                        if (payments.isEmpty()) {
+                            printWarning("No payments recorded on invoice " + invNo);
+                            break;
+                        }
+                        System.out.println("Payments on " + invNo + ":");
+                        for (PaymentRecord p : payments) {
+                            System.out.println("  Payment ID: " + p.getPaymentId() + " | Receipt: " + p.getReceiptNo()
+                                    + " | Mode: " + p.getPaymentMode() + " | Amount: INR " + p.getAmount());
+                        }
+                        int payId = promptInt("Original Payment ID to refund: ", 1, Integer.MAX_VALUE);
+                        BigDecimal amt = promptBigDecimal("Refund Amount (INR): ", BigDecimal.ZERO);
+                        String reason = promptNonEmptyString("Reason for Refund: ");
+                        FinancialApprovalRequest req = financialApprovalService.requestRefund(invNo, payId, amt, reason);
+                        printSuccess("Refund request #" + req.getRequestId() + " submitted [" + req.getStatus() + "] for INR " + req.getRequestedAmount());
+                    }
+                    case "4" -> {
+                        String invNo = promptNonEmptyString("Invoice Number to cancel: ");
+                        String reason = promptNonEmptyString("Cancellation Reason: ");
+                        FinancialApprovalRequest req = financialApprovalService.requestInvoiceCancellation(invNo, reason);
+                        printSuccess("Cancellation request #" + req.getRequestId() + " submitted [" + req.getStatus() + "]");
+                    }
+                    case "5" -> {
+                        String invNo = promptNonEmptyString("Invoice Number: ");
+                        BigDecimal amt = promptBigDecimal("Credit Note Amount (INR): ", BigDecimal.ZERO);
+                        String reason = promptNonEmptyString("Adjustment Reason: ");
+                        FinancialApprovalRequest req = financialApprovalService.requestCreditNoteAdjustment(invNo, amt, reason);
+                        printSuccess("Credit Note request #" + req.getRequestId() + " submitted [" + req.getStatus() + "] for INR " + req.getRequestedAmount());
+                    }
+                    case "6" -> {
+                        List<FinancialApprovalRequest> mine = financialApprovalService.getMyRequests();
+                        if (mine.isEmpty()) printInfo("No financial approval requests found.");
+                        for (FinancialApprovalRequest r : mine) printApprovalSummary(r);
+                    }
+                    case "7" -> {
+                        List<FinancialApprovalRequest> pending = financialApprovalService.getPendingRequests();
+                        if (pending.isEmpty()) printInfo("No pending financial approval requests.");
+                        for (FinancialApprovalRequest r : pending) printApprovalSummary(r);
+                    }
+                    case "8" -> {
+                        int reqId = promptInt("Request ID to Approve: ", 1, Integer.MAX_VALUE);
+                        System.out.print("Approval Remarks (optional): ");
+                        String notes = scanner.nextLine().trim();
+                        FinancialApprovalRequest decided = financialApprovalService.approveRequest(reqId, notes);
+                        printSuccess("Request #" + decided.getRequestId() + " APPROVED. Ready for execution.");
+                    }
+                    case "9" -> {
+                        int reqId = promptInt("Request ID to Reject: ", 1, Integer.MAX_VALUE);
+                        String notes = promptNonEmptyString("Rejection Reason: ");
+                        FinancialApprovalRequest decided = financialApprovalService.rejectRequest(reqId, notes);
+                        printSuccess("Request #" + decided.getRequestId() + " REJECTED.");
+                    }
+                    case "10" -> {
+                        int reqId = promptInt("Approved Request ID to Execute: ", 1, Integer.MAX_VALUE);
+                        System.out.print("External Reference / Notes (optional, e.g., UPI/Bank Ref): ");
+                        String ref = scanner.nextLine().trim();
+                        FinancialApprovalRequest executed = financialApprovalService.executeRequest(reqId, ref);
+                        printSuccess("Request #" + executed.getRequestId() + " (" + executed.getRequestType() + ") EXECUTED.");
+                    }
+                    case "11" -> {
+                        List<RefundRecord> refunds = financialApprovalService.getRefundHistory();
+                        if (refunds.isEmpty()) {
+                            printInfo("No refunds recorded.");
+                            break;
+                        }
+                        for (RefundRecord rf : refunds) {
+                            System.out.println("  " + rf.getRefundNo() + " | Inv ID: " + rf.getInvoiceId()
+                                    + " | Mode: " + rf.getRefundMode() + " | INR " + rf.getRefundAmount()
+                                    + " | Status: " + rf.getVerificationStatus());
+                        }
+                        System.out.print("Enter Refund No to generate/reprint PDF (or Enter to skip): ");
+                        String rfNo = scanner.nextLine().trim();
+                        if (!rfNo.isEmpty()) {
+                            RefundRecord rf = financialApprovalRepository.findRefundByNo(1, rfNo)
+                                    .orElseThrow(() -> new ResourceNotFoundException("Refund receipt not found: " + rfNo));
+                            Invoice inv = invoiceRepository.findByNumber(
+                                    financialApprovalRepository.findInvoiceNoById(rf.getInvoiceId()));
+                            Patient pt = patientRepository.findById(inv.getPatientId()).orElse(null);
+                            Path pdf = PdfReceiptGenerator.generateRefundReceiptPdf(rf, inv, pt);
+                            printSuccess("Refund Receipt PDF generated: " + pdf);
+                        }
+                    }
+                    case "12" -> {
+                        List<CreditNote> notes = financialApprovalService.getCreditNotes();
+                        if (notes.isEmpty()) {
+                            printInfo("No credit notes recorded.");
+                            break;
+                        }
+                        for (CreditNote cn : notes) {
+                            System.out.println("  " + cn.getCreditNoteNo() + " | Inv ID: " + cn.getInvoiceId()
+                                    + " | INR " + cn.getAmount() + " | Status: " + cn.getStatus()
+                                    + " | Reason: " + cn.getReason());
+                        }
+                        System.out.print("Enter Credit Note No to generate/reprint PDF (or Enter to skip): ");
+                        String cnNo = scanner.nextLine().trim();
+                        if (!cnNo.isEmpty()) {
+                            CreditNote cn = notes.stream()
+                                    .filter(c -> cnNo.equalsIgnoreCase(c.getCreditNoteNo()))
+                                    .findFirst()
+                                    .orElseThrow(() -> new ResourceNotFoundException("Credit note not found: " + cnNo));
+                            Invoice inv = invoiceRepository.findByNumber(
+                                    financialApprovalRepository.findInvoiceNoById(cn.getInvoiceId()));
+                            Patient pt = patientRepository.findById(inv.getPatientId()).orElse(null);
+                            Path pdf = PdfReceiptGenerator.generateCreditNotePdf(cn, inv, pt);
+                            printSuccess("Credit Note PDF generated: " + pdf);
+                        }
+                    }
+                    case "13" -> {
+                        authService.requirePermission(Permission.CONFIGURE_DISCOUNT_POLICY);
+                        List<DiscountPolicy> policies = financialApprovalService.getAllPolicies();
+                        for (DiscountPolicy p : policies) {
+                            System.out.println("  " + p.getPolicyName() + " | Auto-Approve <= " + p.getMaxAutoPercent()
+                                    + "% | Max Discount: " + p.getMaxApprovalPercent()
+                                    + "% | Max Fixed: INR " + p.getMaxFixedAmount());
+                        }
+                        String name = promptNonEmptyString("Policy Name (e.g., DEFAULT_CONSERVATIVE): ");
+                        BigDecimal selfPct = promptBigDecimal("Max Auto-Approve % (0 for none): ", BigDecimal.ZERO);
+                        BigDecimal maxPct = promptBigDecimal("Max Approval Discount %: ", BigDecimal.ZERO);
+                        BigDecimal maxFixed = promptBigDecimal("Max Fixed Discount Amount (INR): ", BigDecimal.ZERO);
+                        DiscountPolicy saved = financialApprovalService.configureDiscountPolicy(
+                                name, selfPct, maxPct, maxFixed, true);
+                        printSuccess("Discount policy saved: " + saved.getPolicyName());
+                    }
+                    case "0" -> {
+                        return;
+                    }
+                    default -> printWarning("Invalid option.");
+                }
+            } catch (CancelOperationException ce) {
+                printInfo("Operation cancelled.");
+            } catch (ValidationException | ResourceNotFoundException ve) {
+                printWarning(ve.getMessage());
+            } catch (HmsException he) {
+                printError("Financial Approval Error: " + he.getMessage());
+            }
+        }
+    }
+
+    private void printApprovalSummary(FinancialApprovalRequest r) {
+        System.out.println("  #" + r.getRequestId() + " | " + r.getRequestType() + " | " + r.getStatus()
+                + " | Inv ID: " + r.getInvoiceId()
+                + " | Amount: INR " + r.getRequestedAmount()
+                + (r.getDiscountPercent() != null ? " (" + r.getDiscountPercent() + "%)" : "")
+                + " | Reason: " + r.getReason());
+    }
+
+    private void handlePharmacyManagementMenu(User user) {
+        authService.requirePermission(Permission.VIEW_PHARMACY_CATALOG);
+        while (true) {
+            try {
+                System.out.println("\n" + "=".repeat(64));
+                System.out.println("  PHARMACY & INVENTORY MANAGEMENT");
+                System.out.println("=".repeat(64));
+                System.out.println("  [1]  Manage Medicine Catalog");
+                System.out.println("  [2]  Search Medicines");
+                System.out.println("  [3]  View Medicine Batch Stock");
+                System.out.println("  [4]  Manage Suppliers");
+                System.out.println("  [5]  Create Purchase Order");
+                System.out.println("  [6]  View Purchase Orders");
+                System.out.println("  [7]  Approve Purchase Order");
+                System.out.println("  [8]  Receive Purchased Medicines (GRN)");
+                System.out.println("  [9]  View Supplier Invoices and Payments");
+                System.out.println("  [10] Dispense Medicine & Create Pharmacy Invoice (FEFO)");
+                System.out.println("  [11] View Stock Movement History");
+                System.out.println("  [12] Process Medicine Return Request");
+                System.out.println("  [13] Process Supplier Return");
+                System.out.println("  [14] Perform Physical Stock Count");
+                System.out.println("  [15] Request Stock Adjustment");
+                System.out.println("  [16] Review Stock Adjustment Approvals");
+                System.out.println("  [17] View Low-Stock and Expiry Alerts");
+                System.out.println("  [18] Manage Quarantined and Recalled Batches");
+                System.out.println("  [19] Record Expired Stock Disposal");
+                System.out.println("  [20] View Pharmacy Reports");
+                System.out.println("  [0]  Back to Main Menu");
+                System.out.println("-".repeat(64));
+                System.out.print("Select Option: ");
+                if (!scanner.hasNextLine()) return;
+                String choice = scanner.nextLine().trim();
+
+                switch (choice) {
+                    case "1" -> handleManageMedicineCatalogSubmenu();
+                    case "2" -> {
+                        System.out.print("Search Keyword (name/generic/brand/SKU/manufacturer/barcode): ");
+                        String kw = scanner.nextLine().trim();
+                        List<Medicine> meds = pharmacyCatalogService.searchMedicines(kw, false);
+                        if (meds.isEmpty()) printInfo("No medicines found.");
+                        for (Medicine m : meds) {
+                            System.out.printf("  [%d] %s | %s (Generic: %s, Mfr: %s) | Cat: %s | Stock: %d | INR %s | Rx: %s%n",
+                                    m.getMedicineId(), m.getSkuCode(), m.getName(), m.getGenericName(),
+                                    m.getManufacturer(), m.getCategory(), m.getStockQty(), m.getUnitPrice(),
+                                    m.isPrescriptionRequired() ? "YES" : "NO");
+                        }
+                    }
+                    case "3" -> {
+                        int medId = promptInt("Medicine ID: ", 1, Integer.MAX_VALUE);
+                        List<MedicineBatch> batches = pharmacyCatalogService.getBatchesForMedicine(medId, false);
+                        if (batches.isEmpty()) printInfo("No batches found for medicine ID " + medId);
+                        for (MedicineBatch b : batches) {
+                            System.out.printf("  Batch #%d [%s] | Status: %s | Avail: %d/%d | Exp: %s | Cost: %s | Sell: %s%s%n",
+                                    b.getBatchId(), b.getManufacturerBatchNo(), b.getStatus(),
+                                    b.getAvailableQty(), b.getReceivedQty(), b.getExpiryDate(),
+                                    b.getPurchaseUnitCost(), b.getSellingUnitPrice(),
+                                    b.isLegacyIncomplete() ? " [LEGACY-INCOMPLETE]" : "");
+                        }
+                    }
+                    case "4" -> handleManageSuppliersSubmenu();
+                    case "5" -> handleCreatePurchaseOrderUi();
+                    case "6" -> {
+                        List<PurchaseOrder> pos = procurementService.getPurchaseOrders(null);
+                        if (pos.isEmpty()) printInfo("No purchase orders found.");
+                        for (PurchaseOrder po : pos) {
+                            System.out.printf("  PO #%d [%s] | Supplier: %d | Status: %s | Total: INR %s | Items: %d%n",
+                                    po.getPoId(), po.getPoNumber(), po.getSupplierId(),
+                                    po.getStatus(), po.getTotalAmount(), po.getItems().size());
+                        }
+                    }
+                    case "7" -> {
+                        int poId = promptInt("Purchase Order ID to Approve: ", 1, Integer.MAX_VALUE);
+                        PurchaseOrder approved = procurementService.approvePurchaseOrder(poId);
+                        printSuccess("Purchase Order " + approved.getPoNumber() + " APPROVED.");
+                    }
+                    case "8" -> handleReceiveGoodsUi();
+                    case "9" -> handleSupplierInvoicesUi();
+                    case "10" -> handleFefoDispenseUi(user);
+                    case "11" -> {
+                        System.out.print("Medicine ID (Enter for all): ");
+                        String raw = scanner.nextLine().trim();
+                        Integer medId = raw.isEmpty() ? null : Integer.parseInt(raw);
+                        List<StockMovement> moves = pharmacyInventoryService.getStockMovements(medId, 50);
+                        if (moves.isEmpty()) printInfo("No stock movements found.");
+                        for (StockMovement sm : moves) {
+                            System.out.printf("  #%d | Med:%d Batch:%d | %s (%s %d) | Ref:%s:%s | %s%n",
+                                    sm.getMovementId(), sm.getMedicineId(), sm.getBatchId(),
+                                    sm.getMovementType(), sm.getDirection(), sm.getQuantity(),
+                                    sm.getReferenceType(), sm.getReferenceId(), sm.getReason());
+                        }
+                    }
+                    case "12" -> {
+                        String invNo = promptNonEmptyString("Original Invoice Number: ");
+                        Invoice inv = invoiceRepository.findByNumber(invNo);
+                        int batchId = promptInt("Original Batch ID: ", 1, Integer.MAX_VALUE);
+                        int qty = promptInt("Returned Quantity: ", 1, 10000);
+                        String outcome = promptNonEmptyString("Inspection Outcome (INTACT_SEALED / OPENED / DAMAGED / EXPIRED): ");
+                        String reason = promptNonEmptyString("Return Reason: ");
+                        System.out.print("Request Restock (requires Approver & INTACT_SEALED)? (yes/no): ");
+                        boolean restockReq = "yes".equalsIgnoreCase(scanner.nextLine().trim());
+                        MedicineReturn mr = pharmacyInventoryService.processPatientReturn(
+                                inv.getInvoiceId(), batchId, qty, reason, outcome, restockReq, null);
+                        printSuccess("Patient Return " + mr.getReturnNo() + " recorded (restocked=" + mr.isRestocked() + ").");
+                    }
+                    case "13" -> {
+                        int supId = promptInt("Supplier ID: ", 1, Integer.MAX_VALUE);
+                        int batchId = promptInt("Batch ID to return: ", 1, Integer.MAX_VALUE);
+                        int qty = promptInt("Quantity to return: ", 1, 10000);
+                        String reason = promptNonEmptyString("Supplier Return Reason: ");
+                        MedicineReturn mr = pharmacyInventoryService.processSupplierReturn(supId, batchId, qty, reason);
+                        printSuccess("Supplier Return " + mr.getReturnNo() + " processed.");
+                    }
+                    case "14", "15" -> {
+                        int batchId = promptInt("Batch ID Counted: ", 1, Integer.MAX_VALUE);
+                        int counted = promptInt("Actual Physical Counted Quantity: ", 0, 1000000);
+                        String code = promptNonEmptyString("Reason Code (DAMAGED / MISSING / OPENING_ERROR / COUNT_DIFF / EXPIRED / AUTHORIZED_CORRECTION): ");
+                        String details = promptNonEmptyString("Detailed Reason: ");
+                        StockAdjustment adj = pharmacyInventoryService.requestStockAdjustment(batchId, counted, code, details);
+                        printSuccess("Stock Adjustment " + adj.getAdjustmentNo() + " [#" + adj.getAdjustmentId()
+                                + "] submitted (expected=" + adj.getExpectedQty() + ", counted=" + adj.getCountedQty()
+                                + ", diff=" + adj.getDifferenceQty() + ").");
+                    }
+                    case "16" -> {
+                        List<StockAdjustment> pending = pharmacyInventoryService.getStockAdjustments(true);
+                        if (pending.isEmpty()) printInfo("No pending stock adjustments.");
+                        for (StockAdjustment a : pending) {
+                            System.out.printf("  #%d [%s] | Batch:%d | Expected:%d Counted:%d Diff:%d | %s (%s)%n",
+                                    a.getAdjustmentId(), a.getAdjustmentNo(), a.getBatchId(),
+                                    a.getExpectedQty(), a.getCountedQty(), a.getDifferenceQty(),
+                                    a.getReasonCode(), a.getReasonDetails());
+                        }
+                        System.out.print("Action (approve / reject / execute / skip): ");
+                        String act = scanner.nextLine().trim().toLowerCase();
+                        if ("approve".equals(act)) {
+                            int id = promptInt("Adjustment ID: ", 1, Integer.MAX_VALUE);
+                            StockAdjustment a = pharmacyInventoryService.approveStockAdjustment(id);
+                            printSuccess("Adjustment #" + a.getAdjustmentId() + " APPROVED.");
+                        } else if ("reject".equals(act)) {
+                            int id = promptInt("Adjustment ID: ", 1, Integer.MAX_VALUE);
+                            StockAdjustment a = pharmacyInventoryService.rejectStockAdjustment(id);
+                            printSuccess("Adjustment #" + a.getAdjustmentId() + " REJECTED.");
+                        } else if ("execute".equals(act)) {
+                            int id = promptInt("Approved Adjustment ID: ", 1, Integer.MAX_VALUE);
+                            StockAdjustment a = pharmacyInventoryService.executeStockAdjustment(id);
+                            printSuccess("Adjustment #" + a.getAdjustmentId() + " EXECUTED.");
+                        }
+                    }
+                    case "17" -> {
+                        PharmacyAlertReport rep = pharmacyInventoryService.getAlerts();
+                        System.out.println("Out-of-Stock Medicines   : " + rep.outOfStock().size());
+                        System.out.println("Low-Stock Medicines      : " + rep.lowStock().size());
+                        System.out.println("Expired Batches (Active) : " + rep.expiredBatches().size());
+                        System.out.println("Expiring <= 7 days       : " + rep.expiringWithin7Days().size());
+                        System.out.println("Expiring <= 30 days      : " + rep.expiringWithin30Days().size());
+                        System.out.println("Expiring <= 60 days      : " + rep.expiringWithin60Days().size());
+                        System.out.println("Expiring <= 90 days      : " + rep.expiringWithin90Days().size());
+                        System.out.println("Quarantined / Recalled   : " + rep.quarantinedOrRecalled().size());
+                        System.out.println("Slow-Moving (90d no sale): " + rep.slowMovingMedicines().size());
+                    }
+                    case "18" -> {
+                        int batchId = promptInt("Batch ID: ", 1, Integer.MAX_VALUE);
+                        String act = promptNonEmptyString("Action (quarantine / recall): ");
+                        String reason = promptNonEmptyString("Reason: ");
+                        if ("recall".equalsIgnoreCase(act)) {
+                            pharmacyInventoryService.recallBatch(batchId, reason);
+                            printSuccess("Batch #" + batchId + " marked RECALLED.");
+                        } else {
+                            pharmacyInventoryService.quarantineBatch(batchId, reason);
+                            printSuccess("Batch #" + batchId + " marked QUARANTINED.");
+                        }
+                    }
+                    case "19" -> {
+                        int batchId = promptInt("Expired Batch ID to Dispose: ", 1, Integer.MAX_VALUE);
+                        String reason = promptNonEmptyString("Disposal Reference / Reason: ");
+                        pharmacyInventoryService.recordExpiredDisposal(batchId, reason);
+                        printSuccess("Expired stock disposal recorded for batch #" + batchId + ".");
+                    }
+                    case "20" -> {
+                        PharmacyFinancialReport rep = pharmacyInventoryService.getFinancialReport();
+                        System.out.println("\n--- PHARMACY VALUATION & FINANCIAL SUMMARY ---");
+                        System.out.println("Purchase Cost Valuation : INR " + rep.inventoryPurchaseCostValuation()
+                                + (rep.costValuationIncomplete() ? " [INCOMPLETE - legacy batches lack cost]" : ""));
+                        System.out.println("Retail Stock Value      : INR " + rep.retailStockValue());
+                        System.out.println("Total Purchases (GRN)   : INR " + rep.totalPurchases());
+                        System.out.println("Supplier Outstanding    : INR " + rep.supplierOutstanding());
+                        System.out.println("Pharmacy Sales Revenue  : INR " + rep.pharmacySalesRevenue());
+                        System.out.println("Known COGS              : INR " + rep.knownCostOfGoodsSold());
+                        System.out.println("Estimated Gross Margin  : INR " + rep.estimatedGrossMargin()
+                                + (rep.marginIncomplete() ? " [INCOMPLETE - missing historical cost]" : ""));
+                    }
+                    case "0" -> {
+                        return;
+                    }
+                    default -> printWarning("Invalid option.");
+                }
+            } catch (CancelOperationException ce) {
+                printInfo("Operation cancelled.");
+            } catch (ValidationException | ResourceNotFoundException ve) {
+                printWarning(ve.getMessage());
+            } catch (NumberFormatException nfe) {
+                printWarning("Invalid numeric input.");
+            } catch (HmsException he) {
+                printError("Pharmacy Error: " + he.getMessage());
+            }
+        }
+    }
+
+    private void handleManageMedicineCatalogSubmenu() {
+        System.out.println("Categories: " + pharmacyCatalogService.getActiveCategories());
+        System.out.println("  [1] Register New Medicine  [2] Update Medicine  [3] Add Category");
+        String op = scanner.nextLine().trim();
+        if ("1".equals(op)) {
+            Medicine m = new Medicine();
+            m.setSkuCode(promptNonEmptyString("SKU / Medicine Code: "));
+            m.setName(promptNonEmptyString("Medicine Name: "));
+            System.out.print("Generic Name: ");
+            m.setGenericName(scanner.nextLine().trim());
+            System.out.print("Brand Name: ");
+            m.setBrandName(scanner.nextLine().trim());
+            System.out.print("Manufacturer: ");
+            m.setManufacturer(scanner.nextLine().trim());
+            m.setCategory(promptNonEmptyString("Category: "));
+            System.out.print("Dosage Strength (e.g., 500mg): ");
+            m.setDosageStrength(scanner.nextLine().trim());
+            System.out.print("Dosage Form (e.g., Tablet): ");
+            m.setDosageForm(scanner.nextLine().trim());
+            System.out.print("Unit of Measurement (e.g., STRIP / BOTTLE): ");
+            m.setUnitOfMeasurement(scanner.nextLine().trim());
+            m.setUnitPrice(promptBigDecimal("Default Selling Price (INR): ", BigDecimal.ZERO));
+            m.setReorderLevel(promptInt("Reorder Level: ", 0, 100000));
+            System.out.print("Prescription Required? (yes/no): ");
+            m.setPrescriptionRequired("yes".equalsIgnoreCase(scanner.nextLine().trim()));
+            Medicine saved = pharmacyCatalogService.registerMedicine(m);
+            printSuccess("Medicine registered: ID " + saved.getMedicineId() + " [" + saved.getSkuCode() + "]");
+        } else if ("2".equals(op)) {
+            int id = promptInt("Medicine ID to update: ", 1, Integer.MAX_VALUE);
+            Medicine m = pharmacyCatalogService.getMedicine(id);
+            System.out.print("New Name (Enter to keep '" + m.getName() + "'): ");
+            String name = scanner.nextLine().trim();
+            if (!name.isEmpty()) m.setName(name);
+            m.setUnitPrice(promptBigDecimal("New Selling Price (INR, current " + m.getUnitPrice() + "): ", BigDecimal.ZERO));
+            m.setReorderLevel(promptInt("New Reorder Level (current " + m.getReorderLevel() + "): ", 0, 100000));
+            pharmacyCatalogService.updateMedicine(m);
+            printSuccess("Medicine #" + id + " updated.");
+        } else if ("3".equals(op)) {
+            String cat = promptNonEmptyString("New Category Name: ");
+            System.out.print("Description: ");
+            pharmacyCatalogService.addCategory(cat, scanner.nextLine().trim());
+            printSuccess("Category saved.");
+        }
+    }
+
+    private void handleManageSuppliersSubmenu() {
+        System.out.println("  [1] Register Supplier  [2] Search Suppliers  [3] Activate/Deactivate Supplier");
+        String op = scanner.nextLine().trim();
+        if ("1".equals(op)) {
+            Supplier s = new Supplier();
+            s.setSupplierCode(promptNonEmptyString("Supplier Code: "));
+            s.setBusinessName(promptNonEmptyString("Business Name: "));
+            System.out.print("Contact Person: ");
+            s.setContactPerson(scanner.nextLine().trim());
+            s.setContactNumber(promptNonEmptyString("Contact Number: "));
+            System.out.print("Email: ");
+            s.setEmail(scanner.nextLine().trim());
+            System.out.print("GSTIN (optional): ");
+            s.setGstin(scanner.nextLine().trim());
+            System.out.print("Drug Licence Reference (optional): ");
+            s.setLicenceReference(scanner.nextLine().trim());
+            Supplier saved = pharmacyCatalogService.registerSupplier(s);
+            printSuccess("Supplier registered: ID " + saved.getSupplierId() + " [" + saved.getSupplierCode() + "]");
+        } else if ("2".equals(op)) {
+            System.out.print("Keyword (Enter for all): ");
+            List<Supplier> list = pharmacyCatalogService.searchSuppliers(scanner.nextLine().trim(), true);
+            for (Supplier s : list) {
+                System.out.printf("  [%d] %s | %s | Tel: %s | Active: %s%n",
+                        s.getSupplierId(), s.getSupplierCode(), s.getBusinessName(), s.getContactNumber(), s.isActive());
+            }
+        } else if ("3".equals(op)) {
+            int id = promptInt("Supplier ID: ", 1, Integer.MAX_VALUE);
+            System.out.print("Activate or Deactivate? (activate/deactivate): ");
+            boolean active = "activate".equalsIgnoreCase(scanner.nextLine().trim());
+            pharmacyCatalogService.setSupplierActive(id, active);
+            printSuccess("Supplier status updated.");
+        }
+    }
+
+    private void handleCreatePurchaseOrderUi() {
+        int supId = promptInt("Supplier ID: ", 1, Integer.MAX_VALUE);
+        PurchaseOrder po = new PurchaseOrder();
+        po.setSupplierId(supId);
+        System.out.print("Notes (optional): ");
+        po.setNotes(scanner.nextLine().trim());
+        while (true) {
+            PurchaseOrderItem item = new PurchaseOrderItem();
+            item.setMedicineId(promptInt("Medicine ID: ", 1, Integer.MAX_VALUE));
+            item.setOrderedQty(promptInt("Ordered Quantity: ", 1, 100000));
+            item.setAgreedUnitCost(promptBigDecimal("Agreed Unit Cost (INR): ", BigDecimal.ZERO));
+            po.getItems().add(item);
+            System.out.print("Add another item? (yes/no): ");
+            if (!"yes".equalsIgnoreCase(scanner.nextLine().trim())) break;
+        }
+        PurchaseOrder created = procurementService.createPurchaseOrder(po);
+        printSuccess("Purchase Order created: " + created.getPoNumber() + " [#" + created.getPoId() + "] Total INR " + created.getTotalAmount());
+    }
+
+    private void handleReceiveGoodsUi() {
+        GoodsReceipt grn = new GoodsReceipt();
+        System.out.print("Purchase Order ID (Enter if direct receipt): ");
+        String poRaw = scanner.nextLine().trim();
+        if (!poRaw.isEmpty()) grn.setPoId(Integer.parseInt(poRaw));
+        grn.setSupplierId(promptInt("Supplier ID: ", 1, Integer.MAX_VALUE));
+        grn.setSupplierInvoiceNo(promptNonEmptyString("Supplier Invoice No: "));
+        while (true) {
+            GoodsReceiptItem it = new GoodsReceiptItem();
+            if (grn.getPoId() != null) {
+                System.out.print("PO Item ID (Enter if none): ");
+                String pi = scanner.nextLine().trim();
+                if (!pi.isEmpty()) it.setPoItemId(Integer.parseInt(pi));
+            }
+            it.setMedicineId(promptInt("Medicine ID: ", 1, Integer.MAX_VALUE));
+            it.setManufacturerBatchNo(promptNonEmptyString("Manufacturer Batch No: "));
+            it.setExpiryDate(promptDate("Expiry Date (YYYY-MM-DD): ", false));
+            int rec = promptInt("Received Qty: ", 1, 100000);
+            int acc = promptInt("Accepted Qty: ", 0, rec);
+            it.setReceivedQty(rec);
+            it.setAcceptedQty(acc);
+            it.setRejectedQty(rec - acc);
+            it.setUnitCost(promptBigDecimal("Purchase Unit Cost (INR): ", BigDecimal.ZERO));
+            grn.getItems().add(it);
+            System.out.print("Add another received batch? (yes/no): ");
+            if (!"yes".equalsIgnoreCase(scanner.nextLine().trim())) break;
+        }
+        GoodsReceipt saved = procurementService.receiveGoods(grn);
+        printSuccess("Goods Receipt processed: " + saved.getGrnNumber() + " | Total Payable: INR " + saved.getTotalAmount());
+    }
+
+    private void handleSupplierInvoicesUi() {
+        List<SupplierInvoice> list = procurementService.getSupplierInvoices(null, false);
+        if (list.isEmpty()) {
+            printInfo("No supplier invoices found.");
+            return;
+        }
+        for (SupplierInvoice si : list) {
+            System.out.printf("  #%d | Sup:%d | Inv:%s | Total:%s | Paid:%s | Credit:%s | Due:%s | %s%n",
+                    si.getSupplierInvoiceId(), si.getSupplierId(), si.getInvoiceNo(),
+                    si.getTotalAmount(), si.getPaidAmount(), si.getCreditAmount(),
+                    si.getBalanceDue(), si.getStatus());
+        }
+        System.out.print("Record payment for Supplier Invoice ID (Enter to skip): ");
+        String raw = scanner.nextLine().trim();
+        if (!raw.isEmpty()) {
+            int id = Integer.parseInt(raw);
+            BigDecimal amt = promptBigDecimal("Payment Amount (INR): ", new BigDecimal("0.01"));
+            String mode = promptNonEmptyString("Payment Mode (NEFT / RTGS / CHEQUE / CASH): ");
+            System.out.print("Reference No: ");
+            String ref = scanner.nextLine().trim();
+            procurementService.recordSupplierPayment(id, amt, mode, ref);
+            printSuccess("Supplier payment recorded.");
+        }
+    }
+
+    private void handleFefoDispenseUi(User user) {
+        authService.requirePermission(Permission.DISPENSE_MEDICINE);
+        String uhid = promptNonEmptyString("Patient UHID: ");
+        Patient patient = patientRepository.findByUhid(uhid)
+                .orElseThrow(() -> new ResourceNotFoundException("Patient not found."));
+        List<InvoiceItem> items = new ArrayList<>();
+        boolean rxConfirmed = false;
+        while (true) {
+            int medId = promptInt("Medicine ID: ", 1, Integer.MAX_VALUE);
+            Medicine med = pharmacyCatalogService.getMedicine(medId);
+            if (med.isPrescriptionRequired() && !rxConfirmed) {
+                System.out.print("Prescription required for " + med.getName() + ". Confirm valid clinical prescription? (yes/no): ");
+                if (!"yes".equalsIgnoreCase(scanner.nextLine().trim())) {
+                    throw new ValidationException("Dispensing blocked without prescription confirmation.");
+                }
+                rxConfirmed = true;
+            }
+            List<MedicineBatch> fefo = pharmacyCatalogService.getBatchesForMedicine(medId, true);
+            System.out.println("Eligible FEFO batches for " + med.getName() + ":");
+            for (MedicineBatch b : fefo) {
+                System.out.println("  Batch #" + b.getBatchId() + " [" + b.getManufacturerBatchNo()
+                        + "] Exp: " + b.getExpiryDate() + " | Avail: " + b.getAvailableQty());
+            }
+            int qty = promptInt("Quantity to Dispense: ", 1, 10000);
+            InvoiceItem it = new InvoiceItem();
+            it.setItemType("PHARMACY");
+            it.setMedicineId(medId);
+            it.setDescription(med.getName());
+            it.setQuantity(qty);
+            it.setUnitPrice(med.getUnitPrice());
+            items.add(it);
+            System.out.print("Add another medicine? (yes/no): ");
+            if (!"yes".equalsIgnoreCase(scanner.nextLine().trim())) break;
+        }
+        BigDecimal paid = promptBigDecimal("Payment Received Now (INR, 0 for unpaid): ", BigDecimal.ZERO);
+        PaymentMode mode = paid.signum() > 0 ? promptPaymentMode() : null;
+        String ref = mode == PaymentMode.UPI ? promptNonEmptyString("UPI Reference: ") : null;
+        Invoice inv = billingService.createPharmacyInvoiceWithPrescriptionCheck(
+                user.getBranchId(), patient.getPatientId(), items, paid, mode, ref, user.getUserId(), rxConfirmed);
+        Path pdf = PdfReceiptGenerator.generateInvoicePdf(inv, patient, user.getFullName());
+        printInvoiceSummary(inv, pdf, null);
     }
 }

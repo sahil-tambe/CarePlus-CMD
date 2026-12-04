@@ -21,7 +21,7 @@ class RolePermissionPolicyTest {
 
     @Test
     void adminCanAccessAllOptions() {
-        assertEquals(18, visibleOptions(Role.ADMIN).size());
+        assertEquals(23, visibleOptions(Role.ADMIN).size());
 
         for (Permission permission : Permission.values()) {
             assertTrue(RolePermissionPolicy.hasPermission(
@@ -32,7 +32,7 @@ class RolePermissionPolicyTest {
     @Test
     void receptionistHasCorrectMenu() {
         assertEquals(
-                Set.of(1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 14, 15, 18),
+                Set.of(1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 14, 15, 18, 21, 22, 23),
                 visibleOptions(Role.RECEPTION)
         );
     }
@@ -40,7 +40,7 @@ class RolePermissionPolicyTest {
     @Test
     void doctorHasCorrectMenu() {
         assertEquals(
-                Set.of(2, 4, 5, 7, 15, 18),
+                Set.of(2, 4, 5, 7, 14, 15, 18, 20, 23),
                 visibleOptions(Role.DOCTOR)
         );
     }
@@ -48,7 +48,7 @@ class RolePermissionPolicyTest {
     @Test
     void pharmacistHasCorrectMenu() {
         assertEquals(
-                Set.of(6, 11, 14, 15),
+                Set.of(6, 11, 13, 14, 15, 21, 23),
                 visibleOptions(Role.PHARMACIST)
         );
     }
@@ -56,7 +56,7 @@ class RolePermissionPolicyTest {
     @Test
     void billingStaffHasCorrectMenu() {
         assertEquals(
-                Set.of(2, 6, 8, 9, 12, 13, 14, 15, 18),
+                Set.of(2, 6, 8, 9, 12, 13, 14, 15, 18, 21, 22, 23),
                 visibleOptions(Role.BILLING)
         );
     }

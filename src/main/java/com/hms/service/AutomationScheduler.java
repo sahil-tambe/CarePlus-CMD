@@ -33,10 +33,17 @@ public class AutomationScheduler {
 
     public void runPharmacyAlerts() {
         String sql = """
-                SELECT sku_code, name, stock_qty, reorder_level, expiry_date
-                FROM medicines
-                WHERE stock_qty <= reorder_level
-                   OR expiry_date <= ?
+                SELECT m.sku_code, m.name, m.stock_qty, m.reorder_level,
+                       MIN(mb.expiry_date) AS earliest_expiry
+                FROM medicines m
+                LEFT JOIN medicine_batches mb
+                  ON m.medicine_id = mb.medicine_id
+                 AND mb.status = 'AVAILABLE'
+                 AND mb.available_qty > 0
+                WHERE m.is_active = TRUE
+                GROUP BY m.medicine_id, m.sku_code, m.name, m.stock_qty, m.reorder_level
+                HAVING m.stock_qty <= m.reorder_level
+                    OR MIN(mb.expiry_date) <= ?
                 """;
         try (Connection conn = DatabaseConfig.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -48,7 +55,7 @@ public class AutomationScheduler {
                             rs.getString("name"),
                             rs.getInt("stock_qty"),
                             rs.getInt("reorder_level"),
-                            rs.getDate("expiry_date"));
+                            rs.getDate("earliest_expiry"));
                 }
             }
         } catch (Exception e) {

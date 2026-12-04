@@ -15,9 +15,17 @@ public class Invoice {
     private BigDecimal subtotal = BigDecimal.ZERO;
     private BigDecimal discount = BigDecimal.ZERO;
     private BigDecimal waivedAmount = BigDecimal.ZERO;
+    private BigDecimal creditNoteAmount = BigDecimal.ZERO;
+    private BigDecimal taxAmount = BigDecimal.ZERO;
     private BigDecimal totalAmount = BigDecimal.ZERO;
     private BigDecimal paidAmount = BigDecimal.ZERO;
     private InvoiceStatus status = InvoiceStatus.UNPAID;
+    private Integer createdBy;
+    private boolean consultationInvoice;
+    private Integer departmentId;
+    private LocalDateTime cancelledAt;
+    private Integer cancelledBy;
+    private String cancellationReason;
     private LocalDateTime createdAt;
     private List<InvoiceItem> items = new ArrayList<>();
 
@@ -134,7 +142,74 @@ public class Invoice {
     }
 
     public BigDecimal getBalanceDue() {
-        BigDecimal due = totalAmount.subtract(waivedAmount).subtract(paidAmount);
+        if (status == InvoiceStatus.CANCELLED || status == InvoiceStatus.DRAFT) {
+            return BigDecimal.ZERO;
+        }
+        BigDecimal due = totalAmount.subtract(waivedAmount).subtract(creditNoteAmount).subtract(paidAmount);
         return due.compareTo(BigDecimal.ZERO) < 0 ? BigDecimal.ZERO : due;
+    }
+
+    public BigDecimal getCreditNoteAmount() {
+        return creditNoteAmount;
+    }
+
+    public void setCreditNoteAmount(BigDecimal creditNoteAmount) {
+        this.creditNoteAmount = creditNoteAmount == null ? BigDecimal.ZERO : creditNoteAmount;
+    }
+
+    public LocalDateTime getCancelledAt() {
+        return cancelledAt;
+    }
+
+    public void setCancelledAt(LocalDateTime cancelledAt) {
+        this.cancelledAt = cancelledAt;
+    }
+
+    public Integer getCancelledBy() {
+        return cancelledBy;
+    }
+
+    public void setCancelledBy(Integer cancelledBy) {
+        this.cancelledBy = cancelledBy;
+    }
+
+    public String getCancellationReason() {
+        return cancellationReason;
+    }
+
+    public void setCancellationReason(String cancellationReason) {
+        this.cancellationReason = cancellationReason;
+    }
+
+    public BigDecimal getTaxAmount() {
+        return taxAmount;
+    }
+
+    public void setTaxAmount(BigDecimal taxAmount) {
+        this.taxAmount = taxAmount == null ? BigDecimal.ZERO : taxAmount;
+    }
+
+    public Integer getCreatedBy() {
+        return createdBy;
+    }
+
+    public void setCreatedBy(Integer createdBy) {
+        this.createdBy = createdBy;
+    }
+
+    public boolean isConsultationInvoice() {
+        return consultationInvoice;
+    }
+
+    public void setConsultationInvoice(boolean consultationInvoice) {
+        this.consultationInvoice = consultationInvoice;
+    }
+
+    public Integer getDepartmentId() {
+        return departmentId;
+    }
+
+    public void setDepartmentId(Integer departmentId) {
+        this.departmentId = departmentId;
     }
 }

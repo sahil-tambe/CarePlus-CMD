@@ -14,10 +14,19 @@ import java.util.List;
 public class AppointmentService {
     private final AppointmentRepository appointmentRepository;
     private final DoctorRepository doctorRepository;
+    private final DoctorScheduleService scheduleService;
 
     public AppointmentService(AppointmentRepository appointmentRepository, DoctorRepository doctorRepository) {
+        this(appointmentRepository, doctorRepository, null);
+    }
+
+    public AppointmentService(
+            AppointmentRepository appointmentRepository,
+            DoctorRepository doctorRepository,
+            DoctorScheduleService scheduleService) {
         this.appointmentRepository = appointmentRepository;
         this.doctorRepository = doctorRepository;
+        this.scheduleService = scheduleService;
     }
 
     public Appointment bookAppointment(int branchId, int patientId, int doctorId,
@@ -44,15 +53,25 @@ public class AppointmentService {
             throw new ValidationException("Doctor " + doctor.getFullName() + " is currently inactive.");
         }
 
+        if (scheduleService != null) {
+            scheduleService.validateSlotForBooking(branchId, doctorId, date, slotTime);
+        }
+
+        VisitType resolvedVisitType = visitType == null ? VisitType.NEW : visitType;
+        BigDecimal feeSnapshot = (resolvedVisitType == VisitType.FOLLOW_UP)
+                ? doctor.getFollowupFee()
+                : doctor.getNewVisitFee();
+
         Appointment appt = new Appointment();
         appt.setBranchId(branchId);
         appt.setPatientId(patientId);
         appt.setDoctorId(doctor.getDoctorId());
         appt.setAppointmentDate(date);
         appt.setSlotTime(slotTime);
-        appt.setVisitType(visitType == null ? VisitType.NEW : visitType);
+        appt.setVisitType(resolvedVisitType);
         appt.setChiefComplaint(complaint == null ? "" : complaint.trim());
         appt.setStatus(AppointmentStatus.BOOKED);
+        appt.setConsultationFee(feeSnapshot);
 
         return appointmentRepository.save(appt);
     }

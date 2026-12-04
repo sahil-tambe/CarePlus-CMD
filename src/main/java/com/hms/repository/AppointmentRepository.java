@@ -54,8 +54,8 @@ public class AppointmentRepository {
     public Appointment save(Appointment appt) {
         String insertSql = """
                 INSERT INTO appointments
-                    (branch_id, patient_id, doctor_id, appointment_date, slot_time, token_no, visit_type, chief_complaint, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (branch_id, patient_id, doctor_id, appointment_date, slot_time, token_no, visit_type, chief_complaint, status, consultation_fee)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 RETURNING appointment_id
                 """;
 
@@ -72,6 +72,45 @@ public class AppointmentRepository {
                 try (PreparedStatement guard = conn.prepareStatement("SELECT 1 FROM patients p JOIN doctors d ON d.branch_id=p.branch_id WHERE p.patient_id=? AND d.doctor_id=? AND d.is_active AND p.branch_id=1")) {
                     guard.setInt(1, appt.getPatientId()); guard.setInt(2, appt.getDoctorId());
                     try (ResultSet rs = guard.executeQuery()) { if (!rs.next() || appt.getBranchId()!=1) throw new ValidationException("Invalid patient or doctor for this branch."); }
+                }
+
+                // Enforce schedule capacity atomically inside advisory lock if schedules are configured
+                String capSql = """
+                        SELECT COALESCE(SUM(max_appointments), 0) AS total_cap
+                        FROM doctor_schedules
+                        WHERE branch_id = ? AND doctor_id = ? AND day_of_week = ? AND is_active = TRUE
+                          AND (effective_from IS NULL OR effective_from <= ?)
+                          AND (effective_to IS NULL OR effective_to >= ?)
+                        """;
+                int totalCap = 0;
+                try (PreparedStatement capPs = conn.prepareStatement(capSql)) {
+                    capPs.setInt(1, appt.getBranchId());
+                    capPs.setInt(2, appt.getDoctorId());
+                    capPs.setString(3, appt.getAppointmentDate().getDayOfWeek().name());
+                    capPs.setDate(4, Date.valueOf(appt.getAppointmentDate()));
+                    capPs.setDate(5, Date.valueOf(appt.getAppointmentDate()));
+                    try (ResultSet rs = capPs.executeQuery()) {
+                        if (rs.next()) {
+                            totalCap = rs.getInt("total_cap");
+                        }
+                    }
+                }
+                if (totalCap > 0) {
+                    String countSql = """
+                            SELECT COUNT(*) FROM appointments
+                            WHERE branch_id = ? AND doctor_id = ? AND appointment_date = ? AND status <> 'CANCELLED'
+                            """;
+                    try (PreparedStatement cntPs = conn.prepareStatement(countSql)) {
+                        cntPs.setInt(1, appt.getBranchId());
+                        cntPs.setInt(2, appt.getDoctorId());
+                        cntPs.setDate(3, Date.valueOf(appt.getAppointmentDate()));
+                        try (ResultSet rs = cntPs.executeQuery()) {
+                            if (rs.next() && rs.getInt(1) >= totalCap) {
+                                throw new ValidationException(
+                                        "Doctor's appointment capacity (" + totalCap + ") is full for " + appt.getAppointmentDate());
+                            }
+                        }
+                    }
                 }
 
                 // Check slot within transaction
@@ -109,6 +148,11 @@ public class AppointmentRepository {
                     ps.setString(7, appt.getVisitType().name());
                     ps.setString(8, appt.getChiefComplaint());
                     ps.setString(9, appt.getStatus().name());
+                    if (appt.getConsultationFee() == null) {
+                        ps.setNull(10, Types.DECIMAL);
+                    } else {
+                        ps.setBigDecimal(10, appt.getConsultationFee());
+                    }
 
                     try (ResultSet rs = ps.executeQuery()) {
                         if (rs.next()) {
@@ -222,6 +266,7 @@ public class AppointmentRepository {
         a.setVisitType(VisitType.valueOf(rs.getString("visit_type")));
         a.setChiefComplaint(rs.getString("chief_complaint"));
         a.setStatus(AppointmentStatus.valueOf(rs.getString("status")));
+        a.setConsultationFee(rs.getBigDecimal("consultation_fee"));
         return a;
     }
 }

@@ -2,9 +2,13 @@ package com.hms.util;
 
 import com.hms.config.DatabaseConfig;
 import com.hms.exception.HmsException;
+import com.hms.model.CreditNote;
 import com.hms.model.Invoice;
 import com.hms.model.InvoiceItem;
+import com.hms.model.InvoiceStatus;
 import com.hms.model.Patient;
+import com.hms.model.PaymentRecord;
+import com.hms.model.RefundRecord;
 import com.lowagie.text.*;
 import com.lowagie.text.pdf.PdfPCell;
 import com.lowagie.text.pdf.PdfPTable;
@@ -13,12 +17,13 @@ import com.lowagie.text.pdf.PdfWriter;
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
-import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 
@@ -27,13 +32,16 @@ public final class PdfReceiptGenerator {
     }
 
     public static Path generateReceiptPdf(Invoice invoice, Patient patient) {
+        return generateInvoicePdf(invoice, patient, null);
+    }
+
+    public static Path generateInvoicePdf(Invoice invoice, Patient patient, String billedBy) {
         try {
             Path dir = Paths.get("receipts");
             Files.createDirectories(dir);
+            setRestrictivePermissions(dir, "rwx------");
 
-            String fileName = invoice.getInvoiceNo() + ".pdf";
-            Path outputPath = dir.resolve(fileName);
-
+            Path outputPath = dir.resolve(invoice.getInvoiceNo() + ".pdf");
             Document document = new Document(PageSize.A4, 36, 36, 36, 36);
             PdfWriter.getInstance(document, new FileOutputStream(outputPath.toFile()));
             document.open();
@@ -51,6 +59,14 @@ public final class PdfReceiptGenerator {
 
             Paragraph header = new Paragraph(hospitalName + " (" + branchName + ")\n", titleFont);
             header.add(new Paragraph(address + " | Tel: " + phone + " | Reg: " + regNo + "\n", subFont));
+            if (invoice.getStatus() == InvoiceStatus.CANCELLED) {
+                header.add(new Paragraph("TAX / HOSPITAL INVOICE [CANCELLED]\n", boldFont));
+                if (invoice.getCancellationReason() != null && !invoice.getCancellationReason().isBlank()) {
+                    header.add(new Paragraph("Cancellation Reason: " + invoice.getCancellationReason() + "\n", subFont));
+                }
+            } else {
+                header.add(new Paragraph("TAX / HOSPITAL INVOICE\n", boldFont));
+            }
             header.setSpacingAfter(10);
             document.add(header);
 
@@ -60,16 +76,15 @@ public final class PdfReceiptGenerator {
             meta.add(new Chunk("Status: ", boldFont));
             meta.add(new Chunk(invoice.getStatus().name() + "    |    ", subFont));
             meta.add(new Chunk("Date: ", boldFont));
-            meta.add(new Chunk((invoice.getCreatedAt() == null ? LocalDateTime.now() : invoice.getCreatedAt()).format(DateTimeFormatter.ofPattern("dd-MMM-yyyy HH:mm")) + "\n",
-                    subFont));
+            meta.add(new Chunk((invoice.getCreatedAt() == null ? LocalDateTime.now() : invoice.getCreatedAt())
+                    .format(DateTimeFormatter.ofPattern("dd-MMM-yyyy HH:mm")) + "\n", subFont));
 
             meta.add(new Chunk("Patient: ", boldFont));
-            meta.add(new Chunk(patient.getFullName() + " (" + patient.getUhid() + ") | Age/Sex: " + patient.getAge()
-                    + "/" + patient.getGender() + "\n", subFont));
-            meta.add(new Chunk("Phone: ", boldFont));
-            meta.add(new Chunk(
-                    patient.getPhone() + "\n",
-                    subFont));
+            meta.add(new Chunk(patient.getFullName() + " (" + patient.getUhid() + ")\n", subFont));
+            if (billedBy != null && !billedBy.isBlank()) {
+                meta.add(new Chunk("Prepared By: ", boldFont));
+                meta.add(new Chunk(billedBy + "\n", subFont));
+            }
             meta.setSpacingAfter(12);
             document.add(meta);
 
@@ -79,8 +94,8 @@ public final class PdfReceiptGenerator {
 
             addHeaderCell(table, "Description / Item", boldFont);
             addHeaderCell(table, "Qty", boldFont);
-            addHeaderCell(table, "Rate (INR )", boldFont);
-            addHeaderCell(table, "Amount (INR )", boldFont);
+            addHeaderCell(table, "Rate (INR)", boldFont);
+            addHeaderCell(table, "Amount (INR)", boldFont);
 
             for (InvoiceItem item : invoice.getItems()) {
                 table.addCell(new Phrase(item.getDescription() + " [" + item.getItemType() + "]", subFont));
@@ -92,16 +107,20 @@ public final class PdfReceiptGenerator {
 
             Paragraph summary = new Paragraph("\n", subFont);
             summary.add(new Chunk("Subtotal: INR " + invoice.getSubtotal() + "\n", subFont));
-            summary.add(
-                    new Chunk("Discount: INR " + invoice.getDiscount() + " | Waived: INR " + invoice.getWaivedAmount() + "\n",
-                            subFont));
+            summary.add(new Chunk("Discount: INR " + invoice.getDiscount()
+                    + " | Tax: INR " + invoice.getTaxAmount()
+                    + " | Waived: INR " + invoice.getWaivedAmount()
+                    + " | Credit Notes: INR " + invoice.getCreditNoteAmount() + "\n", subFont));
             summary.add(new Chunk("Net Total: INR " + invoice.getTotalAmount() + "\n", boldFont));
             summary.add(new Chunk("Paid: INR " + invoice.getPaidAmount() + "\n", subFont));
             summary.add(new Chunk("Balance Due: INR " + invoice.getBalanceDue() + "\n", boldFont));
             document.add(summary);
 
             BigDecimal due = invoice.getBalanceDue();
-            if (due.compareTo(BigDecimal.ZERO) > 0 && upiId != null && !upiId.isBlank()) {
+            if (invoice.getStatus() != InvoiceStatus.CANCELLED
+                    && invoice.getStatus() != InvoiceStatus.DRAFT
+                    && due.compareTo(BigDecimal.ZERO) > 0
+                    && upiId != null && !upiId.isBlank()) {
                 String upiUri = UpiQrUtil.buildUpiUri(upiId, hospitalName, due, invoice.getInvoiceNo());
                 BufferedImage qrImage = UpiQrUtil.generateQrImage(upiUri, 150);
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -109,21 +128,161 @@ public final class PdfReceiptGenerator {
                 Image pdfQr = Image.getInstance(baos.toByteArray());
                 pdfQr.setAlignment(Image.ALIGN_LEFT);
 
-                document.add(
-                        new Paragraph("\nScan to Pay Balance Due (INR " + due + ") via UPI (" + upiId + "):", boldFont));
+                document.add(new Paragraph("\nScan to Pay Balance Due (INR " + due + ") via UPI (" + upiId + "):", boldFont));
                 document.add(pdfQr);
             }
 
             document.close();
+            setRestrictivePermissions(outputPath, "rw-------");
             return outputPath;
         } catch (Exception e) {
-            throw new HmsException("Failed to generate PDF receipt for " + invoice.getInvoiceNo(), e);
+            throw new HmsException("Failed to generate PDF invoice for " + invoice.getInvoiceNo(), e);
+        }
+    }
+
+    public static Path generatePaymentReceiptPdf(PaymentRecord payment, Invoice invoice, Patient patient) {
+        try {
+            Path dir = Paths.get("receipts");
+            Files.createDirectories(dir);
+            setRestrictivePermissions(dir, "rwx------");
+
+            String safeName = (payment.getReceiptNo() != null ? payment.getReceiptNo() : "RCPT-" + payment.getPaymentId()) + ".pdf";
+            Path outputPath = dir.resolve(safeName);
+            Document document = new Document(PageSize.A4, 36, 36, 36, 36);
+            PdfWriter.getInstance(document, new FileOutputStream(outputPath.toFile()));
+            document.open();
+
+            String hospitalName = DatabaseConfig.getProperty("hospital.name");
+            String branchName = DatabaseConfig.getProperty("hospital.branch");
+
+            Font titleFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 16);
+            Font boldFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 10);
+            Font subFont = FontFactory.getFont(FontFactory.HELVETICA, 10);
+
+            document.add(new Paragraph(hospitalName + " (" + branchName + ") - PAYMENT RECEIPT\n\n", titleFont));
+            document.add(new Paragraph("Receipt No   : " + safeName.replace(".pdf", ""), boldFont));
+            document.add(new Paragraph("Invoice No   : " + invoice.getInvoiceNo(), subFont));
+            document.add(new Paragraph("Patient      : " + patient.getFullName() + " (" + patient.getUhid() + ")", subFont));
+            document.add(new Paragraph("Payment Date : " + (payment.getCreatedAt() == null ? LocalDateTime.now() : payment.getCreatedAt())
+                    .format(DateTimeFormatter.ofPattern("dd-MMM-yyyy HH:mm")), subFont));
+            document.add(new Paragraph("Amount Paid  : INR " + payment.getAmount(), boldFont));
+            document.add(new Paragraph("Payment Mode : " + payment.getPaymentMode(), subFont));
+            if (payment.getReferenceNo() != null) {
+                document.add(new Paragraph("Reference No : " + payment.getReferenceNo(), subFont));
+            }
+            document.add(new Paragraph("Remaining Due: INR " + invoice.getBalanceDue(), boldFont));
+
+            document.close();
+            setRestrictivePermissions(outputPath, "rw-------");
+            return outputPath;
+        } catch (Exception e) {
+            throw new HmsException("Failed to generate payment receipt PDF.", e);
+        }
+    }
+
+    public static Path generateRefundReceiptPdf(RefundRecord refund, Invoice invoice, Patient patient) {
+        try {
+            Path dir = Paths.get("receipts");
+            Files.createDirectories(dir);
+            setRestrictivePermissions(dir, "rwx------");
+
+            String refundNo = refund.getRefundNo() != null ? refund.getRefundNo() : "RFND-" + refund.getRefundId();
+            Path outputPath = dir.resolve(refundNo + ".pdf");
+            Document document = new Document(PageSize.A4, 36, 36, 36, 36);
+            PdfWriter.getInstance(document, new FileOutputStream(outputPath.toFile()));
+            document.open();
+
+            String hospitalName = DatabaseConfig.getProperty("hospital.name");
+            String branchName = DatabaseConfig.getProperty("hospital.branch");
+
+            Font titleFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 16);
+            Font boldFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 10);
+            Font subFont = FontFactory.getFont(FontFactory.HELVETICA, 10);
+
+            document.add(new Paragraph(hospitalName + " (" + branchName + ") - REFUND RECEIPT\n\n", titleFont));
+            document.add(new Paragraph("Refund No      : " + refundNo, boldFont));
+            document.add(new Paragraph("Invoice No     : " + (invoice != null ? invoice.getInvoiceNo() : refund.getInvoiceId()), subFont));
+            if (patient != null) {
+                document.add(new Paragraph("Patient        : " + patient.getFullName() + " (" + patient.getUhid() + ")", subFont));
+            }
+            document.add(new Paragraph("Original Pay ID: " + refund.getPaymentId(), subFont));
+            document.add(new Paragraph("Refund Date    : " + (refund.getCreatedAt() == null ? LocalDateTime.now() : refund.getCreatedAt().toLocalDateTime())
+                    .format(DateTimeFormatter.ofPattern("dd-MMM-yyyy HH:mm")), subFont));
+            document.add(new Paragraph("Refund Amount  : INR " + refund.getRefundAmount(), boldFont));
+            document.add(new Paragraph("Refund Mode    : " + refund.getRefundMode(), subFont));
+            document.add(new Paragraph("Status         : " + refund.getVerificationStatus(), subFont));
+            if (refund.getExternalReference() != null && !refund.getExternalReference().isBlank()) {
+                document.add(new Paragraph("Reference No   : " + refund.getExternalReference(), subFont));
+            }
+            if (refund.getReason() != null && !refund.getReason().isBlank()) {
+                document.add(new Paragraph("Reason         : " + refund.getReason(), subFont));
+            }
+
+            document.close();
+            setRestrictivePermissions(outputPath, "rw-------");
+            return outputPath;
+        } catch (Exception e) {
+            throw new HmsException("Failed to generate refund receipt PDF.", e);
+        }
+    }
+
+    public static Path generateCreditNotePdf(CreditNote creditNote, Invoice invoice, Patient patient) {
+        try {
+            Path dir = Paths.get("receipts");
+            Files.createDirectories(dir);
+            setRestrictivePermissions(dir, "rwx------");
+
+            String cnNo = creditNote.getCreditNoteNo() != null ? creditNote.getCreditNoteNo() : "CN-" + creditNote.getCreditNoteId();
+            Path outputPath = dir.resolve(cnNo + ".pdf");
+            Document document = new Document(PageSize.A4, 36, 36, 36, 36);
+            PdfWriter.getInstance(document, new FileOutputStream(outputPath.toFile()));
+            document.open();
+
+            String hospitalName = DatabaseConfig.getProperty("hospital.name");
+            String branchName = DatabaseConfig.getProperty("hospital.branch");
+
+            Font titleFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 16);
+            Font boldFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 10);
+            Font subFont = FontFactory.getFont(FontFactory.HELVETICA, 10);
+
+            document.add(new Paragraph(hospitalName + " (" + branchName + ") - CREDIT NOTE\n\n", titleFont));
+            document.add(new Paragraph("Credit Note No : " + cnNo, boldFont));
+            document.add(new Paragraph("Invoice No     : " + (invoice != null ? invoice.getInvoiceNo() : creditNote.getInvoiceId()), subFont));
+            if (patient != null) {
+                document.add(new Paragraph("Patient        : " + patient.getFullName() + " (" + patient.getUhid() + ")", subFont));
+            }
+            document.add(new Paragraph("Issued Date    : " + (creditNote.getCreatedAt() == null ? LocalDateTime.now() : creditNote.getCreatedAt().toLocalDateTime())
+                    .format(DateTimeFormatter.ofPattern("dd-MMM-yyyy HH:mm")), subFont));
+            document.add(new Paragraph("Credit Amount  : INR " + creditNote.getAmount(), boldFont));
+            document.add(new Paragraph("Status         : " + creditNote.getStatus(), subFont));
+            if (creditNote.getReason() != null && !creditNote.getReason().isBlank()) {
+                document.add(new Paragraph("Reason         : " + creditNote.getReason(), subFont));
+            }
+            if (invoice != null) {
+                document.add(new Paragraph("Updated Inv Due: INR " + invoice.getBalanceDue(), boldFont));
+            }
+
+            document.close();
+            setRestrictivePermissions(outputPath, "rw-------");
+            return outputPath;
+        } catch (Exception e) {
+            throw new HmsException("Failed to generate credit note PDF.", e);
+        }
+    }
+
+    private static void setRestrictivePermissions(Path path, String posixMode) {
+        try {
+            if (Files.getFileStore(path).supportsFileAttributeView("posix")) {
+                Files.setPosixFilePermissions(path, PosixFilePermissions.fromString(posixMode));
+            }
+        } catch (IOException | UnsupportedOperationException ignored) {
+            // Best-effort on non-POSIX filesystems
         }
     }
 
     private static void addHeaderCell(PdfPTable table, String text, Font font) {
         PdfPCell cell = new PdfPCell(new Phrase(text, font));
-        cell.setPadding(6);
+        cell.setPadding(5);
         table.addCell(cell);
     }
 }

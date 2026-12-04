@@ -78,7 +78,27 @@ public enum MenuAction {
 
     PATIENT_MANAGEMENT(
         18, "Patient Management (Profile, Update, History & Status)",
-        Permission.VIEW_PATIENT_PROFILE);
+        Permission.VIEW_PATIENT_PROFILE),
+
+    DOCTOR_MANAGEMENT(
+        19, "Doctor & Department Management",
+        Permission.MANAGE_DOCTORS),
+
+    DOCTOR_DASHBOARD(
+        20, "My Doctor Dashboard",
+        Permission.VIEW_DOCTOR_DASHBOARD),
+
+    BILLING_MANAGEMENT(
+        21, "Billing & Payment Management",
+        Permission.CREATE_INVOICE),
+
+    FINANCIAL_APPROVALS(
+        22, "Refunds, Discounts & Approvals",
+        Permission.REQUEST_FINANCIAL_ADJUSTMENT),
+
+    PHARMACY_MANAGEMENT(
+        23, "Pharmacy & Inventory Management",
+        Permission.VIEW_PHARMACY_CATALOG);
 
     private final int option;
     private final String label;

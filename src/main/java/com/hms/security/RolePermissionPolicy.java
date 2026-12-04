@@ -39,7 +39,10 @@ public final class RolePermissionPolicy {
                         NON_PHARMACY_BILLING,
                         VIEW_PATIENT_PROFILE,
                         VIEW_PATIENT_HISTORY,
-                        UPDATE_PATIENT
+                        UPDATE_PATIENT,
+                        VIEW_DOCTOR_AVAILABILITY,
+                        MANAGE_CASHIER_SHIFTS,
+                        REQUEST_FINANCIAL_ADJUSTMENT
                 )
         );
 
@@ -52,7 +55,10 @@ public final class RolePermissionPolicy {
                         UPDATE_APPOINTMENT_STATUS,
                         IPD_ADMISSION,
                         VIEW_PATIENT_PROFILE,
-                        VIEW_PATIENT_HISTORY
+                        VIEW_PATIENT_HISTORY,
+                        VIEW_DOCTOR_AVAILABILITY,
+                        VIEW_DOCTOR_DASHBOARD,
+                        VIEW_PHARMACY_CATALOG
                 )
         );
 
@@ -61,8 +67,18 @@ public final class RolePermissionPolicy {
                 Role.PHARMACIST,
                 EnumSet.of(
                         CREATE_INVOICE,
+                        VIEW_INVOICE,
                         PHARMACY_ALERTS,
-                        VIEW_PHARMACY_CATALOG
+                        VIEW_PHARMACY_CATALOG,
+                        MANAGE_MEDICINE_CATALOG,
+                        MANAGE_SUPPLIERS,
+                        CREATE_PURCHASE_ORDER,
+                        RECEIVE_GOODS,
+                        DISPENSE_MEDICINE,
+                        REQUEST_STOCK_ADJUSTMENT,
+                        PROCESS_MEDICINE_RETURN,
+                        PROCESS_SUPPLIER_RETURN,
+                        VIEW_PHARMACY_REPORTS
                 )
         );
 
@@ -79,7 +95,12 @@ public final class RolePermissionPolicy {
                         VIEW_PHARMACY_CATALOG,
                         NON_PHARMACY_BILLING,
                         VIEW_PATIENT_PROFILE,
-                        VIEW_PATIENT_HISTORY
+                        VIEW_PATIENT_HISTORY,
+                        MANAGE_CASHIER_SHIFTS,
+                        VIEW_FINANCIAL_REPORTS,
+                        REQUEST_FINANCIAL_ADJUSTMENT,
+                        EXECUTE_FINANCIAL_ADJUSTMENT,
+                        VIEW_PHARMACY_REPORTS
                 )
         );
     }

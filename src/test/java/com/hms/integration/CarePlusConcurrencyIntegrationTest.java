@@ -46,11 +46,14 @@ class CarePlusConcurrencyIntegrationTest {
                     "HMS_TEST_DB_URL must be explicitly set to an isolated test database when HMS_RUN_DB_TESTS=true.");
         }
 
-        String dbName = extractDatabaseName(testDbUrl);
+        String dbName = extractDatabaseName(testDbUrl).toLowerCase(Locale.ROOT);
         Set<String> protectedDbs = Set.of("hms_cmd_manual", "hms_business_dev", "postgres", "template0", "template1");
-        if (protectedDbs.contains(dbName.toLowerCase(Locale.ROOT))) {
+        boolean positiveTestName = dbName.startsWith("hms_cmd_test")
+                || dbName.startsWith("hms_test_")
+                || "hms_cmd_integration".equals(dbName);
+        if (protectedDbs.contains(dbName) || !positiveTestName) {
             throw new IllegalStateException(
-                    "Refusing to run destructive integration tests against protected database: " + dbName);
+                    "Refusing to run destructive integration tests against unverified database: " + dbName);
         }
 
         String appUser = envOrDefault("HMS_DB_USERNAME", "careplus_app");
